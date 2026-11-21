@@ -1,5 +1,6 @@
-﻿package com.lemon.yingshi.tv.ui.screens.recentwatching
+package com.lemon.yingshi.tv.ui.screens.recentwatching
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,16 +33,17 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.tv.foundation.PivotOffsets
 import androidx.tv.foundation.lazy.list.TvLazyColumn
-import androidx.tv.foundation.lazy.list.TvLazyRow
 import androidx.tv.foundation.lazy.list.items
 import androidx.tv.material3.Border
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -52,15 +55,16 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.lemon.yingshi.tv.domain.service.WatchHistoryItem
-import com.lemon.yingshi.tv.ui.screens.home.HomeViewModel
 import com.lemon.yingshi.tv.ui.components.MediaCardFocusPlayIcon
+import com.lemon.yingshi.tv.ui.screens.home.HOME_ROW_VISIBLE_CARDS
+import com.lemon.yingshi.tv.ui.screens.home.HomeViewModel
+import com.lemon.yingshi.tv.ui.screens.settings.ConfirmDialog
 import com.lemon.yingshi.tv.ui.theme.BackgroundDark
+import com.lemon.yingshi.tv.ui.theme.MotionTokens
 import com.lemon.yingshi.tv.ui.theme.PrimaryYellow
 import com.lemon.yingshi.tv.ui.theme.SurfaceDark
 import com.lemon.yingshi.tv.ui.theme.TextMuted
 import com.lemon.yingshi.tv.ui.theme.TextPrimary
-
-private const val RECENT_WATCHING_COLUMNS = 4
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -69,8 +73,14 @@ fun RecentWatchingScreen(
     onPlayFromHistory: (WatchHistoryItem) -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
-    val focusRequester = remember { FocusRequester() }
+    val backFocusRequester = remember { FocusRequester() }
     val recentWatchHistory by viewModel.recentWatchHistory.collectAsState()
+    var showClearConfirm by remember { mutableStateOf(false) }
+    val columns = HOME_ROW_VISIBLE_CARDS
+    val hGap = 12.dp
+    val rowGap = 20.dp
+    val contentStartPadding = 48.dp
+    val contentEndPadding = 48.dp
 
     Box(
         modifier = Modifier
@@ -81,18 +91,18 @@ fun RecentWatchingScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 100.dp)
         ) {
-            // Header with back button
             item {
                 RecentWatchingHeader(
                     title = "最近播放 (${recentWatchHistory.size})",
+                    showClear = recentWatchHistory.isNotEmpty(),
                     onBackClick = onNavigateBack,
-                    modifier = Modifier.focusRequester(focusRequester)
+                    onClearClick = { showClearConfirm = true },
+                    modifier = Modifier.focusRequester(backFocusRequester)
                 )
             }
 
-            item { Spacer(modifier = Modifier.height(32.dp)) }
+            item { Spacer(modifier = Modifier.height(24.dp)) }
 
-            // Recent watching grid
             if (recentWatchHistory.isEmpty()) {
                 item {
                     Box(
@@ -109,32 +119,46 @@ fun RecentWatchingScreen(
                     }
                 }
             } else {
-                val columns = RECENT_WATCHING_COLUMNS
-                val rowCount = (recentWatchHistory.size + columns - 1) / columns
-                items(rowCount) { rowIndex ->
+                val rows = recentWatchHistory.chunked(columns)
+                items(rows.size) { rowIndex ->
+                    val chunk = rows[rowIndex]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 48.dp),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp)
+                            .padding(
+                                start = contentStartPadding,
+                                end = contentEndPadding,
+                                bottom = rowGap
+                            ),
+                        horizontalArrangement = Arrangement.spacedBy(hGap)
                     ) {
-                        for (column in 0 until columns) {
-                            val index = rowIndex * columns + column
-                            if (index < recentWatchHistory.size) {
-                                val historyItem = recentWatchHistory[index]
+                        chunk.forEach { historyItem ->
+                            Box(modifier = Modifier.weight(1f)) {
                                 RecentWatchingCard(
                                     historyItem = historyItem,
                                     onClick = { onPlayFromHistory(historyItem) },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                            } else {
-                                // 使用权重填充剩余空间，确保最后一行对齐
-                                Spacer(modifier = Modifier.weight(1f))
                             }
+                        }
+                        repeat((columns - chunk.size).coerceAtLeast(0)) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             }
+        }
+
+        if (showClearConfirm) {
+            ConfirmDialog(
+                title = "清理历史记录",
+                message = "确定要清空所有最近播放记录吗？\n此操作不可恢复。",
+                onConfirm = {
+                    viewModel.clearAllWatchHistory()
+                    showClearConfirm = false
+                },
+                onDismiss = { showClearConfirm = false }
+            )
         }
     }
 }
@@ -143,7 +167,9 @@ fun RecentWatchingScreen(
 @Composable
 private fun RecentWatchingHeader(
     title: String,
+    showClear: Boolean,
     onBackClick: () -> Unit,
+    onClearClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -183,8 +209,23 @@ private fun RecentWatchingHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.headlineMedium,
-            color = TextPrimary
+            color = TextPrimary,
+            modifier = Modifier.weight(1f)
         )
+
+        if (showClear) {
+            Button(
+                onClick = onClearClick,
+                colors = ButtonDefaults.colors(
+                    containerColor = Color.Transparent,
+                    contentColor = TextMuted,
+                    focusedContainerColor = PrimaryYellow,
+                    focusedContentColor = BackgroundDark
+                )
+            ) {
+                Text("清理历史记录")
+            }
+        }
     }
 }
 
@@ -197,14 +238,12 @@ private fun RecentWatchingCard(
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
-    // 格式化时间显示
     val watchedTime = formatDuration(historyItem.progress)
     val remainingTime = if (historyItem.duration > 0) {
         val remaining = historyItem.duration - historyItem.progress
         if (remaining > 0) "剩余 ${formatDuration(remaining)}" else "已看完"
     } else ""
 
-    // 优先展示接口保存的集名/版本名（HD国语、第01集 等）
     val displayTitle = historyItem.episodeTitle
         ?.takeIf { it.isNotBlank() }
         ?.let { "${historyItem.title} $it" }
@@ -214,24 +253,37 @@ private fun RecentWatchingCard(
         (historyItem.progress.toFloat() / historyItem.duration).coerceIn(0f, 1f)
     } else 0f
 
+    val focusScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isFocused) MotionTokens.POSTER_FOCUS_SCALE else 1f,
+        animationSpec = MotionTokens.focusSpring(),
+        label = "recentPosterFocusScale"
+    )
+
     Column(
-        modifier = modifier
+        modifier = modifier.graphicsLayer {
+            scaleX = focusScale
+            scaleY = focusScale
+        }
     ) {
         Card(
             onClick = onClick,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(180.dp)
+                .aspectRatio(2f / 3f)
                 .onFocusChanged { isFocused = it.isFocused },
+            scale = CardDefaults.scale(
+                scale = 1f,
+                focusedScale = 1f,
+                pressedScale = 0.98f
+            ),
             colors = CardDefaults.colors(
                 containerColor = SurfaceDark,
-                focusedContainerColor = PrimaryYellow.copy(alpha = 0.2f),
-                pressedContainerColor = PrimaryYellow.copy(alpha = 0.2f)
+                focusedContainerColor = SurfaceDark
             ),
             border = CardDefaults.border(
                 focusedBorder = Border(
-                    border = androidx.compose.foundation.BorderStroke(width = 2.dp, color = Color.White.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(12.dp)
+                    border = BorderStroke(2.dp, Color.White.copy(alpha = 0.72f)),
+                    shape = RoundedCornerShape(8.dp)
                 )
             )
         ) {
@@ -241,8 +293,8 @@ private fun RecentWatchingCard(
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(imageUrl)
-                            .size(640, 360)
-                            .crossfade(false)
+                            .size(320, 480)
+                            .crossfade(true)
                             .build(),
                         contentDescription = displayTitle,
                         modifier = Modifier.fillMaxSize(),
@@ -264,7 +316,6 @@ private fun RecentWatchingCard(
                     }
                 }
 
-                // Gradient overlay
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -272,17 +323,15 @@ private fun RecentWatchingCard(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.8f)
+                                    Color.Black.copy(alpha = 0.75f)
                                 ),
-                                startY = 100f
+                                startY = 140f
                             )
                         )
                 )
 
-                // Play Button Overlay - 只在聚焦时显示
-                MediaCardFocusPlayIcon(isFocused = isFocused, iconSize = 56.dp)
+                MediaCardFocusPlayIcon(isFocused = isFocused, iconSize = 48.dp)
 
-                // Progress bar at bottom
                 if (progressPercent > 0) {
                     Box(
                         modifier = Modifier
@@ -302,33 +351,36 @@ private fun RecentWatchingCard(
                     }
                 }
 
-                // Progress info at bottom
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(12.dp)
+                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
                 ) {
                     Text(
                         text = "已看 $watchedTime",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (remainingTime.isNotEmpty()) {
                         Text(
                             text = remainingTime,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.8f)
+                            color = Color.White.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
             text = displayTitle,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -348,4 +400,3 @@ private fun formatDuration(millis: Long): String {
         String.format("%d:%02d", minutes, secs)
     }
 }
-

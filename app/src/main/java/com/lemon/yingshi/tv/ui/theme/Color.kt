@@ -1,4 +1,4 @@
-﻿package com.lemon.yingshi.tv.ui.theme
+package com.lemon.yingshi.tv.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
@@ -21,11 +21,11 @@ val AccentPink = Color(0xFFec4899)
 val AccentPurple = Color(0xFF8b5cf6)
 val AccentOrange = Color(0xFFf97316)
 
-// Text Colors
+// Text Colors（次级/弱化也用白，不再用蓝灰 slate）
 val TextPrimary = Color(0xFFFFFFFF)
-val TextSecondary = Color(0xFF94a3b8)
-val TextMuted = Color(0xFF94a3b8)
-val TextDisabled = Color(0xFF475569)
+val TextSecondary = Color(0xFFFFFFFF)
+val TextMuted = Color(0xFFFFFFFF)
+val TextDisabled = Color(0x99FFFFFF)
 
 // Status Colors
 val RatingGold = Color(0xFFfbbf24)

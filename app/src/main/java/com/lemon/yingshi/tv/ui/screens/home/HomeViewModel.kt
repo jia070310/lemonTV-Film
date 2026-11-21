@@ -1,4 +1,4 @@
-﻿package com.lemon.yingshi.tv.ui.screens.home
+package com.lemon.yingshi.tv.ui.screens.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -33,12 +33,20 @@ class HomeViewModel @Inject constructor(
         )
 
     init {
+        // 清一次内存缓存，避免旧逻辑把截帧当封面继续展示
+        watchHistoryService.clearCache()
         refreshNotifications()
     }
 
     fun refreshNotifications() {
         viewModelScope.launch {
             notificationService.refreshNotifications()
+        }
+    }
+
+    fun clearAllWatchHistory() {
+        viewModelScope.launch {
+            watchHistoryService.clearAllWatchHistory()
         }
     }
 

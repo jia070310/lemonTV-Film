@@ -42,7 +42,7 @@ import androidx.tv.material3.Text
 import com.lemon.yingshi.tv.data.remote.model.MacCmsIds
 import com.lemon.yingshi.tv.ui.screens.home.HOME_RECOMMENDED_COLUMNS
 import com.lemon.yingshi.tv.ui.screens.home.MacCmsVodCard
-import com.lemon.yingshi.tv.ui.screens.search.SearchPaginationBar
+import com.lemon.yingshi.tv.ui.screens.home.HomeDiscoverPager
 import com.lemon.yingshi.tv.ui.theme.BackgroundDark
 import com.lemon.yingshi.tv.ui.theme.PrimaryYellow
 import com.lemon.yingshi.tv.ui.theme.TextMuted
@@ -171,12 +171,14 @@ fun RecommendedScreen(
 
                     if (state.pageCount > 1) {
                         item {
-                            SearchPaginationBar(
-                                page = state.page,
-                                pageCount = state.pageCount,
-                                onPrevPage = { viewModel.goToPage(state.page - 1) },
-                                onNextPage = { viewModel.goToPage(state.page + 1) },
-                                modifier = Modifier.padding(horizontal = 48.dp, vertical = 20.dp)
+                            HomeDiscoverPager(
+                                currentPage = state.page,
+                                totalPages = state.pageCount,
+                                totalCount = state.total,
+                                enabled = true,
+                                onPrev = { viewModel.goToPage(state.page - 1) },
+                                onNext = { viewModel.goToPage(state.page + 1) },
+                                modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)
                             )
                         }
                     }

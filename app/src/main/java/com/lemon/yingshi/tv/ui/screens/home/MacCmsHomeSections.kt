@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +28,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.foundation.PivotOffsets
@@ -74,10 +76,16 @@ fun MacCmsVodRow(
     upRowFocusRequesters: List<FocusRequester>? = null,
     downRowFocusRequesters: List<FocusRequester>? = null,
     showSkeleton: Boolean = false,
-    skeletonCount: Int = HOME_SKELETON_CARD_COUNT
+    skeletonCount: Int = HOME_SKELETON_CARD_COUNT,
+    contentStartPadding: androidx.compose.ui.unit.Dp = 24.dp,
+    contentEndPadding: androidx.compose.ui.unit.Dp = 48.dp
 ) {
     if (showSkeleton) {
-        MacCmsSkeletonRow(cardCount = skeletonCount)
+        MacCmsSkeletonRow(
+            cardCount = skeletonCount,
+            contentStartPadding = contentStartPadding,
+            contentEndPadding = contentEndPadding
+        )
         return
     }
 
@@ -85,7 +93,7 @@ fun MacCmsVodRow(
     val totalItems = displayCount + if (showMore) 1 else 0
 
     TvLazyRow(
-        contentPadding = PaddingValues(start = 48.dp, end = 120.dp),
+        contentPadding = PaddingValues(start = contentStartPadding, end = contentEndPadding),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         pivotOffsets = PivotOffsets(parentFraction = 0.2f)
     ) {
@@ -147,34 +155,38 @@ fun MacCmsVodRow(
 }
 
 @Composable
-fun MacCmsSkeletonRow(cardCount: Int = HOME_SKELETON_CARD_COUNT) {
+fun MacCmsSkeletonRow(
+    cardCount: Int = HOME_SKELETON_CARD_COUNT,
+    contentStartPadding: androidx.compose.ui.unit.Dp = 24.dp,
+    contentEndPadding: androidx.compose.ui.unit.Dp = 24.dp
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 48.dp, end = 120.dp),
-        horizontalArrangement = Arrangement.spacedBy(24.dp)
+            .padding(start = contentStartPadding, end = contentEndPadding),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         repeat(cardCount) {
-            MacCmsSkeletonCard()
+            MacCmsSkeletonCard(modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-fun MacCmsSkeletonCard() {
-    Column(modifier = Modifier.width(160.dp)) {
+fun MacCmsSkeletonCard(modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
         Box(
             modifier = Modifier
-                .width(160.dp)
-                .height(240.dp)
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(8.dp))
                 .background(SurfaceDark)
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth(0.75f)
-                .height(14.dp)
+                .height(12.dp)
                 .clip(RoundedCornerShape(4.dp))
                 .background(SurfaceDark.copy(alpha = 0.85f))
         )
@@ -183,12 +195,88 @@ fun MacCmsSkeletonCard() {
 
 @Composable
 fun RecommendedSkeletonSection() {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+    MacCmsSkeletonRow(cardCount = HOME_ROW_VISIBLE_CARDS)
+}
+
+/**
+ * 首页固定一排 N 卡：均分宽度、全部露出，不横滑。
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun HomeFitVodRow(
+    items: List<MacCmsVodItem>,
+    onItemClick: (MacCmsVodItem) -> Unit,
+    visibleCount: Int = HOME_ROW_VISIBLE_CARDS,
+    currentRowFocusRequesters: List<FocusRequester>?,
+    headerFocusRequesters: List<FocusRequester>,
+    isFirstContentRow: Boolean,
+    onFocusedColumnChanged: (Int) -> Unit,
+    showTopVersionBadge: Boolean,
+    topVersionBadgeFocusRequester: FocusRequester?,
+    upRowFocusRequesters: List<FocusRequester>? = null,
+    downRowFocusRequesters: List<FocusRequester>? = null,
+    showSkeleton: Boolean = false,
+    contentStartPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    contentEndPadding: androidx.compose.ui.unit.Dp = 20.dp
+) {
+    if (showSkeleton) {
+        MacCmsSkeletonRow(
+            cardCount = visibleCount,
+            contentStartPadding = contentStartPadding,
+            contentEndPadding = contentEndPadding
+        )
+        return
+    }
+
+    val displayItems = items.take(visibleCount)
+    if (displayItems.isEmpty()) return
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = contentStartPadding, end = contentEndPadding),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        MacCmsSkeletonRow(cardCount = HOME_RECOMMENDED_COLUMNS)
-        MacCmsSkeletonRow(cardCount = HOME_RECOMMENDED_COLUMNS)
+        displayItems.forEachIndexed { index, vod ->
+            Box(modifier = Modifier.weight(1f)) {
+                MacCmsVodCard(
+                    vod = vod,
+                    onClick = { onItemClick(vod) },
+                    fillWidth = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            currentRowFocusRequesters?.getOrNull(index)?.let {
+                                Modifier.focusRequester(it)
+                            } ?: Modifier
+                        )
+                        .onFocusChanged {
+                            if (it.isFocused) onFocusedColumnChanged(index.coerceAtMost(2))
+                        }
+                        .focusProperties {
+                            if (isFirstContentRow) {
+                                up = if (
+                                    showTopVersionBadge &&
+                                    topVersionBadgeFocusRequester != null
+                                ) {
+                                    topVersionBadgeFocusRequester
+                                } else {
+                                    headerFocusRequesters[
+                                        index.coerceAtMost(headerFocusRequesters.lastIndex)
+                                    ]
+                                }
+                            } else {
+                                upRowFocusRequesters?.getOrNull(index)?.let { up = it }
+                            }
+                            downRowFocusRequesters?.getOrNull(index)?.let { down = it }
+                        }
+                )
+            }
+        }
+        // 不足可见数时占位，保持卡片宽度稳定
+        repeat((visibleCount - displayItems.size).coerceAtLeast(0)) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
     }
 }
 
@@ -252,37 +340,66 @@ fun RecommendedVodSection(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-internal fun MacCmsVodCard(
+fun MacCmsVodCard(
     vod: MacCmsVodItem,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** true：宽度由外层 weight/fill 决定，高度按 2:3 海报比 */
+    fillWidth: Boolean = false,
+    cardWidth: androidx.compose.ui.unit.Dp = 160.dp,
+    cardHeight: androidx.compose.ui.unit.Dp = 240.dp
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.width(160.dp)) {
+    val focusScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isFocused) com.lemon.yingshi.tv.ui.theme.MotionTokens.POSTER_FOCUS_SCALE else 1f,
+        animationSpec = com.lemon.yingshi.tv.ui.theme.MotionTokens.focusSpring(),
+        label = "posterFocusScale"
+    )
+
+    Column(
+        modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(cardWidth))
+            .graphicsLayer {
+                scaleX = focusScale
+                scaleY = focusScale
+            }
+    ) {
+        val posterModifier = if (fillWidth) {
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+        } else {
+            Modifier
+                .width(cardWidth)
+                .height(cardHeight)
+        }
         Card(
             onClick = onClick,
             modifier = modifier
-                .width(160.dp)
-                .height(240.dp)
+                .then(posterModifier)
                 .onFocusChanged { isFocused = it.isFocused },
+            scale = CardDefaults.scale(
+                scale = 1f,
+                focusedScale = 1f,
+                pressedScale = 0.98f
+            ),
             colors = CardDefaults.colors(
                 containerColor = SurfaceDark,
-                focusedContainerColor = PrimaryYellow
+                focusedContainerColor = SurfaceDark
             ),
             border = CardDefaults.border(
                 focusedBorder = Border(
-                    border = BorderStroke(2.dp, Color.White.copy(alpha = 0.5f)),
+                    border = BorderStroke(2.dp, Color.White.copy(alpha = 0.72f)),
                     shape = RoundedCornerShape(8.dp)
                 )
             )
         ) {
             MacCmsVodCardPoster(vod = vod, isFocused = isFocused)
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = vod.vodName,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -304,7 +421,7 @@ private fun MacCmsVodCardPoster(
         showFocusPlayIcon = true,
         isFocused = isFocused,
         iconSize = 48.dp,
-        crossfade = true,
+        crossfade = false,
         overlay = {
             val remarks = vod.vodRemarks
             if (!remarks.isNullOrBlank()) {

@@ -1,13 +1,12 @@
-﻿package com.lemon.yingshi.tv.ui.screens.search
+package com.lemon.yingshi.tv.ui.screens.search
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lemon.yingshi.tv.data.preferences.SearchHistoryPreferences
-import com.lemon.yingshi.tv.data.remote.model.MacCmsIds
 import com.lemon.yingshi.tv.data.remote.model.MacCmsVodItem
 import com.lemon.yingshi.tv.data.repository.MacCmsErrorMessages
 import com.lemon.yingshi.tv.data.repository.MacCmsRepository
-import com.lemon.yingshi.tv.domain.model.mapMacCmsTypeName
+import com.lemon.yingshi.tv.ui.screens.home.HOME_DISCOVER_PAGE_SIZE
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-const val SEARCH_PAGE_SIZE = 30
+/** 与首页发现区一致：7×3 */
+const val SEARCH_PAGE_SIZE = HOME_DISCOVER_PAGE_SIZE
 
 @HiltViewModel
 class SearchViewModel @Inject constructor(
@@ -79,8 +79,7 @@ class SearchViewModel @Inject constructor(
                     return@launch
                 }
 
-                val enriched = macCmsRepository.enrichVodItemsForDisplay(response.list)
-                val results = enriched.map { it.toSearchResultItem() }
+                val results = macCmsRepository.enrichVodItemsForDisplay(response.list)
                 _uiState.value = if (results.isEmpty()) {
                     SearchUiState.Empty
                 } else {
@@ -117,26 +116,14 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    fun cacheVodForDetail(vod: MacCmsVodItem) {
+        macCmsRepository.putCachedVodSnapshot(vod)
+    }
+
     private fun addToHistory(query: String) {
         viewModelScope.launch {
             searchHistoryPreferences.addQuery(query)
         }
-    }
-
-    private fun MacCmsVodItem.toSearchResultItem(): SearchResultItem {
-        val score = vodScore?.trim()?.toFloatOrNull()
-        return SearchResultItem(
-            id = MacCmsIds.encode(vodId),
-            title = vodName,
-            originalTitle = null,
-            overview = vodBlurb?.takeIf { it.isNotBlank() } ?: vodContent,
-            posterUrl = vodPic,
-            rating = score?.takeIf { it > 0f },
-            year = vodYear?.takeIf { it.isNotBlank() },
-            remarks = vodRemarks?.takeIf { it.isNotBlank() },
-            genres = emptyList(),
-            type = mapMacCmsTypeName(typeName)
-        )
     }
 }
 
@@ -144,7 +131,7 @@ sealed class SearchUiState {
     data object Initial : SearchUiState()
     data object Loading : SearchUiState()
     data class Success(
-        val results: List<SearchResultItem>,
+        val results: List<MacCmsVodItem>,
         val total: Int = 0,
         val page: Int = 1,
         val pageCount: Int = 1

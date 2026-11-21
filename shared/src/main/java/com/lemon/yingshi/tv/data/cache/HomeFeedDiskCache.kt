@@ -15,7 +15,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * 首页栏目磁盘缓存：下次打开先读缓存秒显，后台刷新后覆盖。
+ * 首页/发现/分类磁盘缓存：打开先秒显，后台刷新后覆盖落盘。
  * 达到上限后按最旧文件淘汰（LRU）。
  */
 @Singleton
@@ -38,8 +38,21 @@ class HomeFeedDiskCache @Inject constructor(
     fun write(
         serverUrl: String,
         recommended: List<MacCmsVodItem>,
-        sections: List<MacCmsHomeSection>
+        sections: List<MacCmsHomeSection>,
+        discoverPages: List<CachedPagedFeed> = emptyList(),
+        categoryPages: List<CachedPagedFeed> = emptyList()
     ) {
+        val existing = read(serverUrl)
+        val mergedDiscover = mergePagedFeeds(
+            existing = existing?.discoverPages.orEmpty(),
+            incoming = discoverPages,
+            maxEntries = MAX_DISCOVER_PAGES
+        )
+        val mergedCategory = mergePagedFeeds(
+            existing = existing?.categoryPages.orEmpty(),
+            incoming = categoryPages,
+            maxEntries = MAX_CATEGORY_PAGES
+        )
         val payload = CachedHomeFeed(
             serverUrl = serverUrl,
             savedAt = System.currentTimeMillis(),
@@ -55,7 +68,9 @@ class HomeFeedDiskCache @Inject constructor(
                         total = section.total,
                         items = section.items.map { it.toSnapshot() }
                     )
-                }
+                },
+            discoverPages = mergedDiscover,
+            categoryPages = mergedCategory
         )
         val bytes = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
         val maxBytes = deviceStorageProfile.homeFeedCacheMaxBytes()
@@ -91,6 +106,23 @@ class HomeFeedDiskCache @Inject constructor(
             isLoading = false
         )
 
+    fun toVodItems(cached: CachedPagedFeed): List<MacCmsVodItem> =
+        cached.items.map { it.toVodItem() }
+
+    fun findDiscoverPage(
+        cached: CachedHomeFeed,
+        tabKey: String,
+        page: Int
+    ): CachedPagedFeed? =
+        cached.discoverPages.find { it.key == tabKey && it.page == page }
+
+    fun findCategoryPage(
+        cached: CachedHomeFeed,
+        panelKey: String,
+        page: Int
+    ): CachedPagedFeed? =
+        cached.categoryPages.find { it.key == panelKey && it.page == page }
+
     fun getCacheSizeBytes(): Long = DiskCacheTrimHelper.directorySizeBytes(cacheDir)
 
     fun maxCacheBytes(): Long = deviceStorageProfile.homeFeedCacheMaxBytes()
@@ -103,6 +135,20 @@ class HomeFeedDiskCache @Inject constructor(
         }
     }
 
+    private fun mergePagedFeeds(
+        existing: List<CachedPagedFeed>,
+        incoming: List<CachedPagedFeed>,
+        maxEntries: Int
+    ): List<CachedPagedFeed> {
+        if (incoming.isEmpty() && existing.isEmpty()) return emptyList()
+        val map = LinkedHashMap<String, CachedPagedFeed>()
+        existing.forEach { map["${it.key}#${it.page}"] = it }
+        incoming.forEach { map["${it.key}#${it.page}"] = it }
+        return map.values
+            .sortedByDescending { it.savedAt }
+            .take(maxEntries)
+    }
+
     private fun cacheFile(serverUrl: String): File {
         val hash = sha256(serverUrl.trim().lowercase())
         return File(cacheDir, "feed_$hash.json")
@@ -112,6 +158,11 @@ class HomeFeedDiskCache @Inject constructor(
         val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
     }
+
+    companion object {
+        private const val MAX_DISCOVER_PAGES = 12
+        private const val MAX_CATEGORY_PAGES = 12
+    }
 }
 
 @Serializable
@@ -119,7 +170,9 @@ data class CachedHomeFeed(
     val serverUrl: String,
     val savedAt: Long,
     val recommended: List<CachedVodSnapshot> = emptyList(),
-    val sections: List<CachedHomeSection> = emptyList()
+    val sections: List<CachedHomeSection> = emptyList(),
+    val discoverPages: List<CachedPagedFeed> = emptyList(),
+    val categoryPages: List<CachedPagedFeed> = emptyList()
 )
 
 @Serializable
@@ -130,6 +183,16 @@ data class CachedHomeSection(
     val navTypeId: Int? = null,
     val total: Int = 0,
     val items: List<CachedVodSnapshot> = emptyList()
+)
+
+@Serializable
+data class CachedPagedFeed(
+    val key: String,
+    val page: Int,
+    val pageCount: Int = 1,
+    val total: Int = 0,
+    val items: List<CachedVodSnapshot> = emptyList(),
+    val savedAt: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -159,6 +222,8 @@ private fun MacCmsVodItem.toSnapshot(): CachedVodSnapshot =
         typeId = typeId,
         typeName = typeName
     )
+
+internal fun MacCmsVodItem.toCachedSnapshot(): CachedVodSnapshot = toSnapshot()
 
 private fun CachedVodSnapshot.toVodItem(): MacCmsVodItem =
     MacCmsVodItem(

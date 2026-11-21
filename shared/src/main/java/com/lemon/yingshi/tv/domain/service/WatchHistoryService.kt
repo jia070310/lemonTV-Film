@@ -3,6 +3,7 @@ package com.lemon.yingshi.tv.domain.service
 import com.lemon.yingshi.tv.data.local.database.dao.WatchHistoryDao
 import com.lemon.yingshi.tv.data.local.database.entity.WatchHistoryEntity
 import com.lemon.yingshi.tv.data.remote.model.MacCmsIds
+import com.lemon.yingshi.tv.data.repository.MacCmsRepository
 import com.lemon.yingshi.tv.utils.EpisodeLabelFormatter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -14,7 +15,8 @@ import javax.inject.Singleton
 @Singleton
 class WatchHistoryService @Inject constructor(
     private val watchHistoryDao: WatchHistoryDao,
-    private val coverStore: WatchHistoryCoverStore
+    private val coverStore: WatchHistoryCoverStore,
+    private val macCmsRepository: MacCmsRepository
 ) {
     private var cachedWatchHistory: List<WatchHistoryItem>? = null
     private var cacheTimestamp: Long = 0
@@ -48,12 +50,32 @@ class WatchHistoryService @Inject constructor(
                 }
                 items.addAll(seriesMap.values)
                 items.sortByDescending { it.lastWatchedAt }
-                val result = items.take(limit)
+                // 先快速吐出列表，再补全缺失的影视海报（不用截帧）
+                val quick = items.take(limit)
                 cachedWatchHistory = items.take(50)
                 cacheTimestamp = now
-                emit(result)
+                emit(quick)
+
+                val enriched = quick.map { enrichPosterUrl(it) }
+                if (enriched != quick) {
+                    cachedWatchHistory = enriched
+                    cacheTimestamp = System.currentTimeMillis()
+                    emit(enriched)
+                }
             }
         }
+    }
+
+    /** 历史展示只用影视封面；缺海报时从详情缓存/接口补全并写回库 */
+    private suspend fun enrichPosterUrl(item: WatchHistoryItem): WatchHistoryItem {
+        if (!item.posterUrl.isNullOrBlank()) return item
+        val vodId = MacCmsIds.decode(item.mediaId) ?: return item
+        val poster = macCmsRepository.getCachedVodDetail(vodId)?.vodPic?.takeIf { it.isNotBlank() }
+            ?: runCatching { macCmsRepository.fetchVodDetail(vodId)?.vodPic }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            ?: return item
+        updatePosterUrlIfMissing(item.mediaId, item.episodeId, poster)
+        return item.copy(posterUrl = poster, backdropUrl = poster)
     }
 
     fun getTotalWatchTimeMs(): Flow<Long> = watchHistoryDao.getTotalWatchTimeMs()
@@ -214,7 +236,7 @@ class WatchHistoryService @Inject constructor(
             title = title.orEmpty(),
             posterUrl = posterUrl,
             localCoverPath = coverPath,
-            backdropUrl = coverPath ?: posterUrl,
+            backdropUrl = posterUrl,
             episodeTitle = episodeLabel,
             episodeNumber = null,
             seasonNumber = null,
@@ -249,13 +271,10 @@ data class WatchHistoryItem(
     val lastWatchedAt: Long,
     val isWatched: Boolean
 ) {
-    fun coverImageModel(): Any? {
-        localCoverPath?.let { path ->
-            val file = File(path)
-            if (file.exists() && file.length() > 0L) return file
-        }
-        return backdropUrl?.takeIf { it.isNotBlank() } ?: posterUrl?.takeIf { it.isNotBlank() }
-    }
+    /** 历史封面只用影视海报，不用播放截帧 */
+    fun coverImageModel(): Any? =
+        posterUrl?.takeIf { it.isNotBlank() }
+            ?: backdropUrl?.takeIf { it.isNotBlank() && it != localCoverPath }
 }
 
 data class WatchPosition(

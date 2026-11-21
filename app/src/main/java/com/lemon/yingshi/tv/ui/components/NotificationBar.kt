@@ -1,11 +1,24 @@
-﻿package com.lemon.yingshi.tv.ui.components
+package com.lemon.yingshi.tv.ui.components
 
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,14 +40,13 @@ fun NotificationBar(
     modifier: Modifier = Modifier
 ) {
     if (notification == null) return
-    
-    // 解析文字颜色
+
     val textColor = try {
         Color(android.graphics.Color.parseColor(notification.textColor))
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         Color.White
     }
-    
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -51,9 +63,6 @@ fun NotificationBar(
     }
 }
 
-/**
- * 滚动文字组件
- */
 @Composable
 private fun ScrollingText(
     text: String,
@@ -63,57 +72,61 @@ private fun ScrollingText(
     val density = LocalDensity.current
     var containerWidth by remember { mutableStateOf(0f) }
     var textWidth by remember { mutableStateOf(0f) }
-    
-    // 确保尺寸已经测量完成后再启动动画
+
     val isReady = textWidth > 0 && containerWidth > 0 && scrollSpeed > 0
-    
-    // 计算滚动持续时间（毫秒）
-    val scrollDuration = remember(textWidth, containerWidth, scrollSpeed) {
-        if (isReady) {
-            ((textWidth + containerWidth) / scrollSpeed * 1000).toInt()
-        } else {
-            5000 // 默认5秒
-        }
-    }
-    
-    // 创建无限循环动画（只在尺寸准备好后启动）
-    val infiniteTransition = rememberInfiniteTransition(label = "notification_scroll")
-    val offsetX by infiniteTransition.animateFloat(
-        initialValue = containerWidth,
-        targetValue = if (isReady) -textWidth else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = scrollDuration,
-                easing = LinearEasing
-            ),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "notification_scroll_offset"
-    )
-    
+    val needsScroll = isReady && textWidth > containerWidth + 8f
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { size ->
-                with(density) {
-                    containerWidth = size.width.toFloat()
-                }
+                containerWidth = size.width.toFloat()
             }
     ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            modifier = Modifier
-                .offset(x = with(density) { offsetX.toDp() })
-                .align(Alignment.CenterStart)
-                .onSizeChanged { size ->
-                    with(density) {
+        // 未超宽：静态居中，不挂无限动画，避免首页每帧重绘
+        if (!needsScroll) {
+            Text(
+                text = text,
+                color = textColor,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .onSizeChanged { size ->
                         textWidth = size.width.toFloat()
                     }
-                }
-        )
+            )
+        } else {
+            val scrollDuration = remember(textWidth, containerWidth, scrollSpeed) {
+                ((textWidth + containerWidth) / scrollSpeed * 1000).toInt().coerceAtLeast(4000)
+            }
+            val infiniteTransition = rememberInfiniteTransition(label = "notification_scroll")
+            val offsetX by infiniteTransition.animateFloat(
+                initialValue = containerWidth,
+                targetValue = -textWidth,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(
+                        durationMillis = scrollDuration,
+                        easing = LinearEasing
+                    ),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "notification_scroll_offset"
+            )
+            Text(
+                text = text,
+                color = textColor,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier
+                    .offset(x = with(density) { offsetX.toDp() })
+                    .align(Alignment.CenterStart)
+                    .onSizeChanged { size ->
+                        textWidth = size.width.toFloat()
+                    }
+            )
+        }
     }
 }

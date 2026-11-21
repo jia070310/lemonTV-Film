@@ -4,7 +4,6 @@ package com.lemon.yingshi.tv.ui.screens.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,15 +24,19 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import android.util.Log
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -44,7 +47,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -70,13 +76,21 @@ import com.lemon.yingshi.tv.ui.theme.TextSecondary
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
+/**
+ * 与「隐藏分类」PrivacyHideRow 同一套路：
+ * 按键挂在当前获焦控件上；长按 = 计时 或 遥控器 repeat。
+ */
 private const val LONG_PRESS_MS = 500L
+private const val FOCUS_TAG = "SortFocus"
 
 private fun FocusRequester.tryRequestFocus(): Boolean =
     runCatching {
         requestFocus()
         true
+    }.onFailure { err ->
+        Log.w(FOCUS_TAG, "requestFocus threw: ${err.message}")
     }.getOrDefault(false)
 
 private enum class RowControl {
@@ -104,66 +118,109 @@ private fun swapSectionOrder(order: List<String>, fromIndex: Int, toIndex: Int):
     return list
 }
 
+/** 不用 Compose State，避免 KeyUp 读到过期的 longTriggered */
+private class LongPressKeyState {
+    var downJob: Job? = null
+    var upJob: Job? = null
+    var downLongTriggered: Boolean = false
+    var upLongTriggered: Boolean = false
+}
+
+/**
+ * 对齐 PrivacySettingsSection.rememberLongPressDownKeyModifier，
+ * 并补上：遥控器 repeatCount>0 视为长按；同时支持长按 ↑。
+ */
 @Composable
 private fun rememberCategorySortKeyModifier(
-    enableUpLongPress: Boolean,
+    /** 末行为 false：不拦截 ↓，交给 focusProperties.down 进取消/保存 */
+    interceptDown: Boolean = true,
     onShortDown: () -> Unit,
     onLongDown: () -> Unit,
     onShortUp: () -> Unit,
     onLongUp: () -> Unit
 ): Modifier {
     val scope = rememberCoroutineScope()
-    var downJob by remember { mutableStateOf<Job?>(null) }
-    var downLongTriggered by remember { mutableStateOf(false) }
-    var upJob by remember { mutableStateOf<Job?>(null) }
-    var upLongTriggered by remember { mutableStateOf(false) }
+    val state = remember { LongPressKeyState() }
 
     return Modifier.onPreviewKeyEvent { event ->
         when (event.key) {
-            Key.DirectionDown -> when (event.type) {
+            Key.DirectionDown -> {
+                if (!interceptDown) {
+                    Log.d(FOCUS_TAG, "↓ pass-through (last row system focus)")
+                    return@onPreviewKeyEvent false
+                }
+                when (event.type) {
                 KeyEventType.KeyDown -> {
-                    if (event.nativeKeyEvent.repeatCount != 0) return@onPreviewKeyEvent true
-                    downLongTriggered = false
-                    downJob?.cancel()
-                    downJob = scope.launch {
+                    val repeat = event.nativeKeyEvent.repeatCount
+                    Log.d(FOCUS_TAG, "↓ KeyDown repeat=$repeat long=${state.downLongTriggered}")
+                    if (repeat != 0) {
+                        // 电视盒常见：按住后发 repeat，直接当长按
+                        if (!state.downLongTriggered) {
+                            state.downLongTriggered = true
+                            state.downJob?.cancel()
+                            state.downJob = null
+                            Log.d(FOCUS_TAG, "↓ LONG via repeat")
+                            onLongDown()
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    state.downLongTriggered = false
+                    state.downJob?.cancel()
+                    state.downJob = scope.launch {
                         delay(LONG_PRESS_MS)
-                        downLongTriggered = true
+                        state.downLongTriggered = true
+                        Log.d(FOCUS_TAG, "↓ LONG via timer")
                         onLongDown()
                     }
                     true
                 }
                 KeyEventType.KeyUp -> {
-                    downJob?.cancel()
-                    downJob = null
-                    if (!downLongTriggered) {
+                    state.downJob?.cancel()
+                    state.downJob = null
+                    if (!state.downLongTriggered) {
+                        Log.d(FOCUS_TAG, "↓ SHORT")
                         onShortDown()
+                    } else {
+                        Log.d(FOCUS_TAG, "↓ KeyUp after long, skip short")
                     }
-                    downLongTriggered = false
+                    state.downLongTriggered = false
                     true
                 }
                 else -> false
+                }
             }
             Key.DirectionUp -> when (event.type) {
                 KeyEventType.KeyDown -> {
-                    if (event.nativeKeyEvent.repeatCount != 0) return@onPreviewKeyEvent true
-                    if (enableUpLongPress) {
-                        upLongTriggered = false
-                        upJob?.cancel()
-                        upJob = scope.launch {
-                            delay(LONG_PRESS_MS)
-                            upLongTriggered = true
+                    val repeat = event.nativeKeyEvent.repeatCount
+                    Log.d(FOCUS_TAG, "↑ KeyDown repeat=$repeat long=${state.upLongTriggered}")
+                    if (repeat != 0) {
+                        if (!state.upLongTriggered) {
+                            state.upLongTriggered = true
+                            state.upJob?.cancel()
+                            state.upJob = null
+                            Log.d(FOCUS_TAG, "↑ LONG via repeat")
                             onLongUp()
                         }
+                        return@onPreviewKeyEvent true
+                    }
+                    state.upLongTriggered = false
+                    state.upJob?.cancel()
+                    state.upJob = scope.launch {
+                        delay(LONG_PRESS_MS)
+                        state.upLongTriggered = true
+                        Log.d(FOCUS_TAG, "↑ LONG via timer")
+                        onLongUp()
                     }
                     true
                 }
                 KeyEventType.KeyUp -> {
-                    upJob?.cancel()
-                    upJob = null
-                    if (!upLongTriggered) {
+                    state.upJob?.cancel()
+                    state.upJob = null
+                    if (!state.upLongTriggered) {
+                        Log.d(FOCUS_TAG, "↑ SHORT")
                         onShortUp()
                     }
-                    upLongTriggered = false
+                    state.upLongTriggered = false
                     true
                 }
                 else -> false
@@ -189,8 +246,14 @@ fun MacCmsCategorySortDialog(
     var editableOrder by remember { mutableStateOf<List<String>>(emptyList()) }
     var editableVisibleKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var currentFocus by remember { mutableStateOf<FocusTarget?>(null) }
+    var footerFocused by remember { mutableStateOf(false) }
+    var footerFocusNonce by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    // 注意：FocusManager 必须在 Dialog 内容里取，外层会指到背后设置页
+    val dialogFocusManagerRef = remember {
+        arrayOfNulls<androidx.compose.ui.focus.FocusManager>(1)
+    }
 
     val cancelFocusRequester = remember { FocusRequester() }
     val saveFocusRequester = remember { FocusRequester() }
@@ -202,39 +265,74 @@ fun MacCmsCategorySortDialog(
         val row = rowFocusRequesters.getOrNull(target.row) ?: return null
         return when (target.control) {
             RowControl.Toggle -> row.toggle
+            // 首行没有上移按钮、末行没有下移按钮：Requester 未挂载，绝不能 requestFocus
             RowControl.MoveUp -> if (target.row > 0) row.moveUp else null
             RowControl.MoveDown -> if (target.row < editableOrder.lastIndex) row.moveDown else null
         }
     }
 
+    /** 触发 Dialog 内 LaunchedEffect 抢焦（按键回调里同步 requestFocus 无效） */
+    fun focusFooterAsync(reason: String) {
+        Log.d(FOCUS_TAG, "focusFooterAsync($reason) nonce=${footerFocusNonce + 1}")
+        footerFocusNonce++
+    }
+
     fun moveFocusVertically(from: FocusTarget, down: Boolean): Boolean {
         val lastIndex = editableOrder.lastIndex
+        Log.d(
+            FOCUS_TAG,
+            "moveVert from=$from down=$down lastIndex=$lastIndex current=$currentFocus"
+        )
         if (lastIndex < 0) return false
 
         if (down) {
             if (from.row < lastIndex) {
-                val next = FocusTarget(from.row + 1, from.control)
-                return requesterFor(next)?.tryRequestFocus() == true
+                val nextRow = from.row + 1
+                val preferred = FocusTarget(nextRow, from.control)
+                if (requesterFor(preferred)?.tryRequestFocus() == true) {
+                    currentFocus = preferred
+                    Log.d(FOCUS_TAG, "  -> row control $preferred")
+                    return true
+                }
+                // 下一行可能没有同款按钮（末行无↓），落到开关
+                val fallback = FocusTarget(nextRow, RowControl.Toggle)
+                if (requesterFor(fallback)?.tryRequestFocus() == true) {
+                    currentFocus = fallback
+                    Log.d(FOCUS_TAG, "  -> row toggle fallback $fallback")
+                    return true
+                }
+                Log.w(FOCUS_TAG, "  -> next row focus FAILED")
+                return false
             }
-            currentFocus = null
-            return cancelFocusRequester.tryRequestFocus()
+            // 末行正常靠 focusProperties.down 系统寻焦；此处作兜底
+            focusFooterAsync("shortDown-lastRow-fallback")
+            return true
         }
 
         if (from.row > 0) {
-            val prev = FocusTarget(from.row - 1, from.control)
-            return requesterFor(prev)?.tryRequestFocus() == true
+            val prevRow = from.row - 1
+            val preferred = FocusTarget(prevRow, from.control)
+            if (requesterFor(preferred)?.tryRequestFocus() == true) {
+                currentFocus = preferred
+                return true
+            }
+            val fallback = FocusTarget(prevRow, RowControl.Toggle)
+            if (requesterFor(fallback)?.tryRequestFocus() == true) {
+                currentFocus = fallback
+                return true
+            }
+            return false
         }
         return false
     }
 
-    fun jumpToSave() {
+    /** 与「隐藏分类」jumpToSave 同套路：先滚到底，再抢底部焦点 */
+    fun jumpToFooter() {
         scope.launch {
-            scrollState.scrollTo(Int.MAX_VALUE)
-            delay(120)
-            if (!saveFocusRequester.tryRequestFocus()) {
-                delay(80)
-                saveFocusRequester.tryRequestFocus()
-            }
+            Log.d(FOCUS_TAG, "jumpToFooter start")
+            scrollState.scrollTo(scrollState.maxValue)
+            delay(80)
+            focusFooterAsync("longDown")
         }
     }
 
@@ -258,22 +356,9 @@ fun MacCmsCategorySortDialog(
         }
     }
 
-    val listKeyModifier = rememberCategorySortKeyModifier(
-        enableUpLongPress = false,
-        onShortDown = {
-            currentFocus?.let { moveFocusVertically(it, down = true) }
-        },
-        onLongDown = { jumpToSave() },
-        onShortUp = {
-            currentFocus?.let { moveFocusVertically(it, down = false) }
-        },
-        onLongUp = {}
-    )
-
     val footerKeyModifier = rememberCategorySortKeyModifier(
-        enableUpLongPress = true,
         onShortDown = {},
-        onLongDown = { jumpToSave() },
+        onLongDown = {},
         onShortUp = { jumpToLastRow() },
         onLongUp = { jumpToFirstRow() }
     )
@@ -300,14 +385,64 @@ fun MacCmsCategorySortDialog(
 
     LaunchedEffect(editableOrder.size) {
         if (editableOrder.isNotEmpty()) {
-            delay(150)
-            currentFocus = FocusTarget(0, RowControl.Toggle)
-            rowFocusRequesters.firstOrNull()?.toggle?.tryRequestFocus()
+            delay(48)
+            repeat(8) {
+                currentFocus = FocusTarget(0, RowControl.Toggle)
+                if (rowFocusRequesters.firstOrNull()?.toggle?.tryRequestFocus() == true) {
+                    return@LaunchedEffect
+                }
+                delay(40)
+            }
         }
     }
 
     val tax = taxonomy
-    if (tax == null) {
+
+    // 必须用系统 Dialog：否则背后设置页仍可获焦，光标会“跑到外面”
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        val dialogFocusManager = LocalFocusManager.current
+        SideEffect { dialogFocusManagerRef[0] = dialogFocusManager }
+        // 在 Dialog 窗口内抢焦；按键回调里直接 requestFocus 不会出现 focused CANCEL
+        LaunchedEffect(footerFocusNonce) {
+            if (footerFocusNonce == 0) return@LaunchedEffect
+            Log.d(FOCUS_TAG, "LaunchedEffect footerFocus nonce=$footerFocusNonce")
+            yield()
+            delay(48)
+            repeat(10) { attempt ->
+                if (footerFocused) {
+                    Log.d(FOCUS_TAG, "  already footerFocused attempt=$attempt")
+                    currentFocus = null
+                    return@LaunchedEffect
+                }
+                val cancelOk = cancelFocusRequester.tryRequestFocus()
+                Log.d(FOCUS_TAG, "  LE attempt=$attempt cancel=$cancelOk footerFocused=$footerFocused")
+                if (footerFocused) {
+                    currentFocus = null
+                    return@LaunchedEffect
+                }
+                val saveOk = saveFocusRequester.tryRequestFocus()
+                Log.d(FOCUS_TAG, "  LE attempt=$attempt save=$saveOk footerFocused=$footerFocused")
+                if (footerFocused) {
+                    currentFocus = null
+                    return@LaunchedEffect
+                }
+                val moved = dialogFocusManager.moveFocus(FocusDirection.Down)
+                Log.d(FOCUS_TAG, "  LE attempt=$attempt moveDown=$moved footerFocused=$footerFocused")
+                if (footerFocused) {
+                    currentFocus = null
+                    return@LaunchedEffect
+                }
+                delay(50)
+            }
+            Log.w(FOCUS_TAG, "LaunchedEffect footerFocus GAVE UP")
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -322,36 +457,28 @@ fun MacCmsCategorySortDialog(
                 },
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = loadError ?: "正在加载服务器分类…",
-                color = TextSecondary
-            )
-        }
-        return
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.7f))
-            .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.key == Key.Back && keyEvent.type == KeyEventType.KeyUp) {
-                    onDismiss()
-                    true
-                } else {
-                    false
-                }
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .width(DialogDimens.CardWidthSort)
-                .height(DialogDimens.CardHeightSort)
-                .padding(DialogDimens.CardPaddingOuter)
-                .background(DialogUiTokens.ContainerColor, RoundedCornerShape(DialogUiTokens.CornerRadius))
-                .border(DialogUiTokens.BorderWidth, DialogUiTokens.BorderColor, RoundedCornerShape(DialogUiTokens.CornerRadius))
-        ) {
+            if (tax == null) {
+                Text(
+                    text = loadError ?: "正在加载服务器分类…",
+                    color = TextSecondary
+                )
+            } else {
+            Box(
+                modifier = Modifier
+                    .width(DialogDimens.CardWidthSort)
+                    .height(DialogDimens.CardHeightSort)
+                    .padding(DialogDimens.CardPaddingOuter)
+                    .background(
+                        DialogUiTokens.ContainerColor,
+                        RoundedCornerShape(DialogUiTokens.CornerRadius)
+                    )
+                    .border(
+                        DialogUiTokens.BorderWidth,
+                        DialogUiTokens.BorderColor,
+                        RoundedCornerShape(DialogUiTokens.CornerRadius)
+                    )
+                    // 不用 focusGroup：会干扰列表→底部按钮的焦点迁移（隐藏分类也未使用）
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -373,8 +500,8 @@ fun MacCmsCategorySortDialog(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .verticalScroll(scrollState)
-                        .focusGroup(),
+                        .verticalScroll(scrollState),
+                    // 注意：不要 focusGroup()——会把焦点锁在列表里，末行↓无法到取消/保存（隐藏分类也未加）
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     editableOrder.forEachIndexed { index, sectionKey ->
@@ -399,21 +526,29 @@ fun MacCmsCategorySortDialog(
                             moveDownFocusRequester = rowFocus.moveDown,
                             onToggleFocused = {
                                 currentFocus = FocusTarget(index, RowControl.Toggle)
+                                Log.d(FOCUS_TAG, "focused toggle row=$index")
                             },
                             onMoveUpFocused = {
                                 currentFocus = FocusTarget(index, RowControl.MoveUp)
+                                Log.d(FOCUS_TAG, "focused moveUp row=$index")
                             },
                             onMoveDownFocused = {
                                 currentFocus = FocusTarget(index, RowControl.MoveDown)
+                                Log.d(FOCUS_TAG, "focused moveDown row=$index")
                             },
                             toggleFocusProperties = {
                                 left = FocusRequester.Cancel
-                                right = if (canMoveUp) rowFocus.moveUp else rowFocus.moveDown
+                                right = when {
+                                    canMoveUp -> rowFocus.moveUp
+                                    canMoveDown -> rowFocus.moveDown
+                                    else -> FocusRequester.Cancel
+                                }
                                 if (isLastRow) down = cancelFocusRequester
                             },
                             moveUpFocusProperties = {
                                 left = rowFocus.toggle
-                                right = rowFocus.moveDown
+                                // 末行没有下移按钮：绝不能指向未挂载的 moveDown（会导致焦点消失）
+                                right = if (canMoveDown) rowFocus.moveDown else FocusRequester.Cancel
                                 if (isLastRow) down = cancelFocusRequester
                             },
                             moveDownFocusProperties = {
@@ -442,7 +577,18 @@ fun MacCmsCategorySortDialog(
                                     rowFocusRequesters.getOrNull(index + 1)?.moveDown?.tryRequestFocus()
                                 }
                             },
-                            verticalKeyNavigation = listKeyModifier
+                            interceptDown = !isLastRow,
+                            onShortDown = {
+                                val focus = currentFocus ?: FocusTarget(index, RowControl.Toggle)
+                                Log.d(FOCUS_TAG, "row onShortDown current=$currentFocus use=$focus index=$index last=${editableOrder.lastIndex}")
+                                moveFocusVertically(focus, down = true)
+                            },
+                            onLongDown = { jumpToFooter() },
+                            onShortUp = {
+                                val focus = currentFocus ?: FocusTarget(index, RowControl.Toggle)
+                                moveFocusVertically(focus, down = false)
+                            },
+                            onLongUp = { jumpToFirstRow() }
                         )
                     }
                 }
@@ -450,12 +596,12 @@ fun MacCmsCategorySortDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "←→ 切换开关/排序 | 点按 ↓↑ 移动 | 末项↓到取消 →到保存 | 返回键退出",
+                    text = "←→ 切换开关/排序 | 短按 ↓↑ 逐条移动 | 末项↓到取消 →到保存 | 返回退出",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
                 Text(
-                    text = "长按 ↓：直达「保存」| 在取消/保存上长按 ↑：直达第一条",
+                    text = "长按 ↓：直达取消/保存 | 长按 ↑：直达第一条",
                     style = MaterialTheme.typography.bodySmall,
                     color = PrimaryYellow.copy(alpha = 0.85f),
                     modifier = Modifier.padding(top = 4.dp)
@@ -474,8 +620,10 @@ fun MacCmsCategorySortDialog(
                 ) {
                     var cancelFocused by remember { mutableStateOf(false) }
                     var saveFocused by remember { mutableStateOf(false) }
-                    val lastRowMoveDown = rowFocusRequesters.lastOrNull()?.moveDown
-                        ?: rowFocusRequesters.lastOrNull()?.toggle
+                    // 末行没有下移按钮，只能指到已挂载的上移或开关
+                    val lastRowUpTarget = rowFocusRequesters.lastOrNull()?.let { last ->
+                        if (editableOrder.lastIndex > 0) last.moveUp else last.toggle
+                    }
 
                     Button(
                         onClick = onDismiss,
@@ -485,19 +633,26 @@ fun MacCmsCategorySortDialog(
                             focusedContainerColor = PrimaryYellow,
                             focusedContentColor = BackgroundDark
                         ),
+                        shape = ButtonDefaults.shape(shape = RoundedCornerShape(12.dp)),
                         modifier = Modifier
                             .defaultMinSize(minWidth = 96.dp, minHeight = 44.dp)
                             .focusRequester(cancelFocusRequester)
                             .then(footerKeyModifier)
                             .onFocusChanged {
                                 cancelFocused = it.isFocused
-                                if (it.isFocused) currentFocus = null
+                                if (it.isFocused) {
+                                    footerFocused = true
+                                    currentFocus = null
+                                    Log.d(FOCUS_TAG, "focused CANCEL")
+                                } else if (!saveFocused) {
+                                    footerFocused = false
+                                }
                             }
                             .focusProperties {
+                                // 对齐隐藏分类：只锁左右，上键回末行
                                 left = FocusRequester.Cancel
                                 right = saveFocusRequester
-                                up = lastRowMoveDown ?: FocusRequester.Cancel
-                                down = FocusRequester.Cancel
+                                up = lastRowUpTarget ?: FocusRequester.Cancel
                             }
                     ) {
                         Text(
@@ -522,19 +677,25 @@ fun MacCmsCategorySortDialog(
                             focusedContainerColor = PrimaryYellow,
                             focusedContentColor = BackgroundDark
                         ),
+                        shape = ButtonDefaults.shape(shape = RoundedCornerShape(12.dp)),
                         modifier = Modifier
                             .defaultMinSize(minWidth = 96.dp, minHeight = 44.dp)
                             .focusRequester(saveFocusRequester)
                             .then(footerKeyModifier)
                             .onFocusChanged {
                                 saveFocused = it.isFocused
-                                if (it.isFocused) currentFocus = null
+                                if (it.isFocused) {
+                                    footerFocused = true
+                                    currentFocus = null
+                                    Log.d(FOCUS_TAG, "focused SAVE")
+                                } else if (!cancelFocused) {
+                                    footerFocused = false
+                                }
                             }
                             .focusProperties {
                                 left = cancelFocusRequester
                                 right = FocusRequester.Cancel
-                                up = lastRowMoveDown ?: FocusRequester.Cancel
-                                down = FocusRequester.Cancel
+                                up = lastRowUpTarget ?: FocusRequester.Cancel
                             }
                     ) {
                         Text(
@@ -544,6 +705,8 @@ fun MacCmsCategorySortDialog(
                     }
                 }
             }
+            } // dialog card
+            } // tax != null
         }
     }
 }
@@ -569,9 +732,21 @@ private fun CategorySortRow(
     onToggleVisible: (Boolean) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    verticalKeyNavigation: Modifier
+    interceptDown: Boolean,
+    onShortDown: () -> Unit,
+    onLongDown: () -> Unit,
+    onShortUp: () -> Unit,
+    onLongUp: () -> Unit
 ) {
     var toggleFocused by remember { mutableStateOf(false) }
+    // 与 PrivacyHideRow 一致：每行自己的长按状态，挂在获焦控件上
+    val verticalKeyNavigation = rememberCategorySortKeyModifier(
+        interceptDown = interceptDown,
+        onShortDown = onShortDown,
+        onLongDown = onLongDown,
+        onShortUp = onShortUp,
+        onLongUp = onLongUp
+    )
 
     Row(
         modifier = Modifier

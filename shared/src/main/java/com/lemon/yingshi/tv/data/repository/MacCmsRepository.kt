@@ -8,6 +8,7 @@ import com.lemon.yingshi.tv.data.remote.model.MacCmsConnectionResult
 import com.lemon.yingshi.tv.data.remote.model.MacCmsServerEntry
 import com.lemon.yingshi.tv.data.remote.model.MacCmsFilterParams
 import com.lemon.yingshi.tv.data.remote.model.MacCmsListResponse
+import com.lemon.yingshi.tv.data.remote.model.MacCmsRestVodListInfo
 import com.lemon.yingshi.tv.data.remote.model.MacCmsSortOption
 import com.lemon.yingshi.tv.data.remote.model.MacCmsTypeItem
 import com.lemon.yingshi.tv.data.remote.model.MacCmsVodItem
@@ -355,7 +356,207 @@ class MacCmsRepository @Inject constructor(
         )
     }
 
-    /** 拉取指定推荐等级的视频（首页「最新推荐」使用 level=9） */
+    /**
+     * 首页「最新推荐」专用：按推荐等级 [level]（默认 8）取一页。
+     * 后台：影片编辑 → 推荐等级设为 8（等级 1 多为幻灯片，勿占用）。
+     */
+    suspend fun fetchHomeRecommendSimple(
+        level: Int = 8,
+        limit: Int = 7
+    ): MacCmsCategoryFetchResult {
+        val page = fetchHomeDiscoverRecommend(level = level, page = 1, pageSize = limit)
+        return page.copy(items = page.items.take(limit))
+    }
+
+    /**
+     * 首页发现区「最新推荐」分页（推荐等级 [level]，默认 8）。
+     *
+     * 主路径：公共 API V2 `/api.php/vod/get_list/?vod_level=N&limit=500` 拉全目录，
+     * 再按 [pageSize] 客户端切片。禁止用 provide `level=`（常回全库 total）。
+     */
+    suspend fun fetchHomeDiscoverRecommend(
+        level: Int = 8,
+        page: Int = 1,
+        pageSize: Int = 20
+    ): MacCmsCategoryFetchResult {
+        val baseUrl = getServerUrl()
+        if (baseUrl.isBlank()) {
+            return MacCmsCategoryFetchResult(items = emptyList(), total = 0)
+        }
+        val safePage = page.coerceAtLeast(1)
+        val size = pageSize.coerceIn(1, 100)
+
+        val catalog = ensureHomeDiscoverRecommendCatalog(baseUrl = baseUrl, level = level)
+        if (catalog.isEmpty()) {
+            return MacCmsCategoryFetchResult(
+                items = emptyList(),
+                total = 0,
+                page = 1,
+                pageCount = 1,
+                error = "暂无推荐等级 $level 的影片，请在后台将影片「推荐」设为 $level"
+            )
+        }
+        val pageCount = ((catalog.size + size - 1) / size).coerceAtLeast(1)
+        val pageIndex = safePage.coerceAtMost(pageCount)
+        val slice = catalog.drop((pageIndex - 1) * size).take(size)
+        val enriched = enrichVodItemsForDisplay(slice)
+        return MacCmsCategoryFetchResult(
+            items = enriched,
+            total = catalog.size,
+            page = pageIndex,
+            pageCount = pageCount
+        )
+    }
+
+    /**
+     * 推荐目录：优先 V2 `vod_level` 接口（limit 拉满，offset 翻页直到取完），
+     * 不足时再补模板页，避免漏片。
+     */
+    private suspend fun ensureHomeDiscoverRecommendCatalog(
+        baseUrl: String,
+        level: Int
+    ): List<MacCmsVodItem> = homeDiscoverRecommendMutex.withLock {
+        val normalized = macCmsPreferences.normalizeBaseUrl(baseUrl).trimEnd('/')
+        if (cachedHomeDiscoverRecommendLevel == level &&
+            cachedHomeDiscoverRecommendUrl == normalized &&
+            !cachedHomeDiscoverRecommendItems.isNullOrEmpty()
+        ) {
+            return@withLock cachedHomeDiscoverRecommendItems.orEmpty()
+        }
+
+        val merged = LinkedHashMap<Int, MacCmsVodItem>()
+
+        // ① V2：/api.php/vod/get_list/?vod_level=N&limit=500（文档上限）
+        fetchAllRestVodByLevel(normalized, level).forEach { item ->
+            merged[item.vodId] = item
+        }
+
+        // ② 模板页补漏（与 {maccms:vod level="N"} 同源）
+        if (merged.size < HOME_DISCOVER_RECOMMEND_SOFT_MIN) {
+            fetchRecommendedFromShowPage(normalized, level).orEmpty().forEach { item ->
+                merged.putIfAbsent(item.vodId, item)
+            }
+        }
+
+        val sorted = merged.values.sortedWith(recommendedSortComparator)
+        cachedHomeDiscoverRecommendItems = sorted
+        cachedHomeDiscoverRecommendLevel = level
+        cachedHomeDiscoverRecommendUrl = normalized
+        sorted
+    }
+
+    /**
+     * 用 V2 `vod_level` 筛推荐，单次 limit 用文档最大值 500；
+     * 若 total 更大则按 offset 继续拉，直到取完或达安全上限。
+     */
+    private suspend fun fetchAllRestVodByLevel(
+        baseUrl: String,
+        level: Int
+    ): List<MacCmsVodItem> {
+        val merged = LinkedHashMap<Int, MacCmsVodItem>()
+        var offset = 0
+        var total = Int.MAX_VALUE
+        var pages = 0
+        while (offset < total &&
+            pages < HOME_DISCOVER_RECOMMEND_V2_MAX_PAGES &&
+            merged.size < HOME_DISCOVER_RECOMMEND_HARD_MAX
+        ) {
+            val page = fetchRestVodListByLevel(
+                baseUrl = baseUrl,
+                level = level,
+                offset = offset,
+                limit = HOME_DISCOVER_RECOMMEND_V2_LIMIT
+            ) ?: break
+            if (page.total > 0) total = page.total
+            if (page.rows.isEmpty()) break
+            page.rows.forEach { row ->
+                merged[row.vodId] = resolveItemAssets(baseUrl, row)
+            }
+            offset += page.rows.size
+            pages++
+            if (page.rows.size < HOME_DISCOVER_RECOMMEND_V2_LIMIT) break
+        }
+        return merged.values.toList()
+    }
+
+    private suspend fun fetchRestVodListByLevel(
+        baseUrl: String,
+        level: Int,
+        offset: Int,
+        limit: Int
+    ): MacCmsRestVodListInfo? {
+        return runCatching {
+            val url =
+                "$baseUrl/api.php/vod/get_list/?vod_level=$level&offset=$offset&limit=$limit"
+            val response = macCmsApi.fetchRestVodList(url)
+            if (!response.isSuccessful) return@runCatching null
+            val body = response.body() ?: return@runCatching null
+            if (body.code != 1) return@runCatching null
+            body.info
+        }.getOrNull()
+    }
+
+    /**
+     * 发现区「最新电影/电视…」分页：按 taxonomy 展开父级+子类 typeId，按最新排序。
+     * 仅查父级 typeId 时列表常为空（片子挂在动作/喜剧等子类）。默认每页 21（7×3）。
+     */
+    suspend fun fetchHomeDiscoverCategory(
+        category: MacCmsNavCategory,
+        taxonomy: MacCmsTaxonomy,
+        page: Int = 1,
+        pageSize: Int = 21
+    ): MacCmsCategoryFetchResult {
+        val baseUrl = getServerUrl()
+        if (baseUrl.isBlank()) {
+            return MacCmsCategoryFetchResult(items = emptyList(), total = 0)
+        }
+        val safePage = page.coerceAtLeast(1)
+        val size = pageSize.coerceIn(1, 100)
+        val typeIds = taxonomy.listQueryTypeIds(category)
+        if (typeIds.isEmpty()) {
+            return MacCmsCategoryFetchResult(
+                items = emptyList(),
+                total = 0,
+                page = safePage,
+                pageCount = 1,
+                error = "分类无效"
+            )
+        }
+        val response = fetchFilterResults(
+            typeIds = typeIds,
+            params = MacCmsFilterParams(
+                sort = MacCmsSortOption.LATEST,
+                page = safePage,
+                pageSize = size
+            ),
+            allowedTypeIds = taxonomy.allowedTypeIds(category)
+        )
+        if (response.code != 1) {
+            return MacCmsCategoryFetchResult(
+                items = emptyList(),
+                total = 0,
+                page = safePage,
+                pageCount = 1,
+                error = response.msg
+            )
+        }
+        val prepared = prepareListForDisplay(baseUrl, response.list.take(size))
+        val enriched = enrichVodItemsForDisplay(prepared)
+        val total = response.total.coerceAtLeast(enriched.size)
+        val pageCount = when {
+            response.pagecount > 0 -> response.pagecount
+            total <= 0 -> 1
+            else -> ((total + size - 1) / size).coerceAtLeast(1)
+        }
+        return MacCmsCategoryFetchResult(
+            items = enriched,
+            total = total,
+            page = safePage.coerceAtMost(pageCount),
+            pageCount = pageCount
+        )
+    }
+
+    /** 拉取指定推荐等级的视频（推荐列表页仍可用；默认 level=9） */
     suspend fun fetchRecommendedVods(
         level: Int = 9,
         page: Int = 1,
@@ -406,7 +607,18 @@ class MacCmsRepository @Inject constructor(
     @Volatile
     private var cachedRecommendedFullScanComplete: Boolean = false
 
+    /** 发现区「最新推荐」(level=8) 模板页/补扫目录缓存 */
+    @Volatile
+    private var cachedHomeDiscoverRecommendItems: List<MacCmsVodItem>? = null
+
+    @Volatile
+    private var cachedHomeDiscoverRecommendLevel: Int? = null
+
+    @Volatile
+    private var cachedHomeDiscoverRecommendUrl: String? = null
+
     private val recommendedFetchMutex = Mutex()
+    private val homeDiscoverRecommendMutex = Mutex()
     private val failoverMutex = Mutex()
 
     fun invalidateRecommendedCache() {
@@ -414,6 +626,9 @@ class MacCmsRepository @Inject constructor(
         cachedRecommendedLevel = null
         cachedRecommendedUrl = null
         cachedRecommendedFullScanComplete = false
+        cachedHomeDiscoverRecommendItems = null
+        cachedHomeDiscoverRecommendLevel = null
+        cachedHomeDiscoverRecommendUrl = null
     }
 
     /** 内存中是否已有该等级的推荐列表（含首页快速预览产生的部分缓存） */
@@ -610,13 +825,20 @@ class MacCmsRepository @Inject constructor(
         )
     }
 
-    private suspend fun fetchProvideByAc(ac: String, level: Int): MacCmsListResponse {
+    private suspend fun fetchProvideByAc(
+        ac: String,
+        level: Int,
+        page: Int = 1,
+        pageSize: Int = RECOMMENDED_FETCH_PAGE_SIZE
+    ): MacCmsListResponse {
         val baseUrl = getServerUrl()
         if (baseUrl.isBlank()) {
             return MacCmsListResponse(code = 0, msg = "未配置 MacCMS 服务器")
         }
         return try {
-            val url = "$baseUrl/api.php/provide/vod/?ac=$ac&pg=1&pagesize=$RECOMMENDED_FETCH_PAGE_SIZE&level=$level"
+            val size = pageSize.coerceIn(1, 100)
+            val pg = page.coerceAtLeast(1)
+            val url = "$baseUrl/api.php/provide/vod/?ac=$ac&pg=$pg&pagesize=$size&level=$level"
             val response = macCmsApi.fetchVodList(url)
             if (!response.isSuccessful) {
                 return MacCmsListResponse(code = 0, msg = MacCmsErrorMessages.httpFailure(response.code()))
@@ -1069,6 +1291,12 @@ class MacCmsRepository @Inject constructor(
         /** 服务端 level 筛选生效时，total 通常较小 */
         private const val RECOMMENDED_SERVER_FILTER_MAX_TOTAL = 200
         private const val RECOMMENDED_FETCH_PAGE_SIZE = 100
+        /** V2 文档 limit 上限 500；一次拉满，避免推荐漏片 */
+        private const val HOME_DISCOVER_RECOMMEND_V2_LIMIT = 500
+        private const val HOME_DISCOVER_RECOMMEND_V2_MAX_PAGES = 4
+        private const val HOME_DISCOVER_RECOMMEND_HARD_MAX = 2000
+        /** 低于此数量时再用模板页补漏 */
+        private const val HOME_DISCOVER_RECOMMEND_SOFT_MIN = 1
         private const val RECOMMENDED_MAX_PAGES = 20
         private const val RECOMMENDED_DESC_SCAN_MAX_PAGES = 50
         private const val RECOMMENDED_DESC_IDLE_PAGE_LIMIT = 15

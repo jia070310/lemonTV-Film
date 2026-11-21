@@ -1,11 +1,13 @@
-﻿package com.lemon.yingshi.tv.ui.screens.home
+package com.lemon.yingshi.tv.ui.screens.home
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,23 +21,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.tv.foundation.PivotOffsets
 import androidx.tv.foundation.lazy.list.TvLazyColumn
-import androidx.tv.foundation.lazy.list.TvLazyRow
 import androidx.tv.foundation.lazy.list.rememberTvLazyListState
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
@@ -43,26 +39,22 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -72,7 +64,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -83,19 +74,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.tv.material3.Icon
 import com.lemon.yingshi.tv.data.remote.model.MacCmsIds
-import com.lemon.yingshi.tv.ui.components.InfoPillToast
 import com.lemon.yingshi.tv.R
 import androidx.tv.material3.IconButton
 import androidx.tv.material3.IconButtonDefaults
@@ -105,26 +92,63 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.lemon.yingshi.tv.ui.components.MediaCardFocusPlayIcon
 import com.lemon.yingshi.tv.ui.theme.BackgroundDark
-import com.lemon.yingshi.tv.ui.theme.GlassBackground
 import com.lemon.yingshi.tv.ui.theme.PrimaryYellow
-import com.lemon.yingshi.tv.ui.theme.DialogUiTokens
 import com.lemon.yingshi.tv.ui.theme.SurfaceDark
 import com.lemon.yingshi.tv.ui.theme.TextMuted
 import com.lemon.yingshi.tv.ui.theme.TextPrimary
 import com.lemon.yingshi.tv.ui.theme.TextSecondary
-import com.lemon.yingshi.tv.ui.DialogDimens
 import com.lemon.yingshi.tv.ui.viewmodel.VersionUpdateViewModel
 import com.lemon.yingshi.tv.ui.components.VersionUpdateBadge
 import android.view.MotionEvent
 
 
-private const val HOME_SECTION_MAX_ITEMS = 10
+private const val HOME_SECTION_MAX_ITEMS = HOME_HISTORY_MAX_ITEMS
 
 private fun FocusRequester.tryRequestFocus(): Boolean {
     return runCatching {
         requestFocus()
         true
     }.getOrElse { false }
+}
+
+/**
+ * 安全跨区焦点跳转：禁止用 focusProperties 指向未附着 FocusRequester，
+ * 否则系统 moveFocus 会抛 IllegalStateException 闪退。
+ */
+private fun Modifier.safeFocusMove(
+    up: FocusRequester? = null,
+    down: FocusRequester? = null,
+    left: FocusRequester? = null,
+    right: FocusRequester? = null,
+    onUp: (() -> Boolean)? = null,
+    onDown: (() -> Boolean)? = null,
+    onLeft: (() -> Boolean)? = null,
+    onRight: (() -> Boolean)? = null
+): Modifier = this.onPreviewKeyEvent { event ->
+    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+    when (event.key) {
+        Key.DirectionUp -> when {
+            onUp != null -> onUp()
+            up != null -> up.tryRequestFocus()
+            else -> false
+        }
+        Key.DirectionDown -> when {
+            onDown != null -> onDown()
+            down != null -> down.tryRequestFocus()
+            else -> false
+        }
+        Key.DirectionLeft -> when {
+            onLeft != null -> onLeft()
+            left != null -> left.tryRequestFocus()
+            else -> false
+        }
+        Key.DirectionRight -> when {
+            onRight != null -> onRight()
+            right != null -> right.tryRequestFocus()
+            else -> false
+        }
+        else -> false
+    }
 }
 
 private fun navigateUpToVersionBadge(
@@ -178,10 +202,41 @@ fun HomeScreen(
     macCmsHomeViewModel: MacCmsHomeViewModel = hiltViewModel(),
     versionUpdateViewModel: VersionUpdateViewModel = hiltViewModel()
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
-    val bottomBarFirstTabFocusRequester = remember { FocusRequester() }
+    var selectedSidebarItem by remember { mutableStateOf(HomeSidebarItem.HOME) }
+    /** 侧栏焦点预览（不切内容）；提交态见 [selectedSidebarItem] */
+    var focusedSidebarItem by remember { mutableStateOf<HomeSidebarItem?>(null) }
+    var railExpanded by remember { mutableStateOf(false) }
+    val sidebarFocusRequesters = remember { HomeSidebarItem.ordered.map { FocusRequester() } }
     val contentFocusRequester = remember { FocusRequester() }
-    var focusedColumnIndex by remember { mutableIntStateOf(0) } // 0/1/2 对应第一/二/三列
+    /** 开屏隐形焦点槽：无光标外观，避免系统自动落到历史卡导致整页被拽动 */
+    val initialFocusSink = remember { FocusRequester() }
+    var waitingFirstUserKey by remember { mutableStateOf(true) }
+    var focusedColumnIndex by remember { mutableStateOf(0) } // 0/1/2 对应第一/二/三列
+    val homeFocusScope = rememberCoroutineScope()
+
+    fun handleSidebarAction(item: HomeSidebarItem) {
+        when (item) {
+            HomeSidebarItem.SEARCH -> onNavigateToSearch()
+            HomeSidebarItem.FAVORITES -> onNavigateToFavorites()
+            HomeSidebarItem.FILTER -> onNavigateToFilter(-1, -1)
+            HomeSidebarItem.SETTINGS -> onNavigateToSettings()
+            else -> {
+                // 提交选中后立刻把焦点钉回侧栏，避免内容区重组时短暂失焦导致高亮闪一下
+                selectedSidebarItem = item
+                focusedSidebarItem = item
+                railExpanded = true
+                homeFocusScope.launch {
+                    val idx = HomeSidebarItem.ordered.indexOf(item).coerceAtLeast(0)
+                    val fr = sidebarFocusRequesters.getOrNull(idx) ?: return@launch
+                    delay(1)
+                    repeat(10) {
+                        if (fr.tryRequestFocus()) return@launch
+                        delay(16)
+                    }
+                }
+            }
+        }
+    }
 
     // 获取最近播放记录
     val recentWatchHistory by viewModel.recentWatchHistory.collectAsState()
@@ -212,11 +267,18 @@ fun HomeScreen(
     val macCmsHomeState by macCmsHomeViewModel.uiState.collectAsState()
     val isHomeRefreshing by macCmsHomeViewModel.isRefreshing.collectAsState()
     val macCmsSections = macCmsHomeState.sections
-    val recommendedItems = macCmsHomeState.recommendedItems
-    val showRecommendedSkeleton = macCmsHomeState.isRecommendedLoading ||
-        (isHomeRefreshing && recommendedItems.isEmpty())
-    val showInitialSectionSkeletons = isHomeRefreshing && macCmsSections.isEmpty()
-
+    val discoverTab = macCmsHomeState.discoverTab
+    val discoverItems = macCmsHomeState.discoverItems
+    val recommendEmpty = macCmsHomeState.isDiscoverRecommendEmpty
+    val discoverTabs = remember(recommendEmpty) {
+        HomeDiscoverTab.displayOrdered(recommendEmpty)
+    }
+    // 仅在无内容可展示时出骨架，切分类时保留旧列表避免整屏高度跳动
+    val showDiscoverSkeleton = discoverItems.isEmpty() &&
+        (macCmsHomeState.isDiscoverLoading || isHomeRefreshing)
+    val discoverTabFocusRequesters = remember(discoverTabs) {
+        discoverTabs.map { FocusRequester() }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -236,40 +298,144 @@ fun HomeScreen(
         macCmsHomeViewModel.ensureSectionsLoaded(unloadedSectionKeys)
     }
 
-    val rowSpecs = remember(recentWatchHistory, recommendedItems, macCmsSections) {
-        buildList {
-            if (recentWatchHistory.isNotEmpty()) {
-                val displayCount = recentWatchHistory.size.coerceAtMost(HOME_SECTION_MAX_ITEMS)
-                add(displayCount + if (recentWatchHistory.size > HOME_SECTION_MAX_ITEMS) 1 else 0)
-            }
-            if (recommendedItems.isNotEmpty()) {
-                val displayCount = recommendedItems.size.coerceAtMost(HOME_RECOMMENDED_HOME_ITEMS)
-                val firstRowCount = minOf(HOME_RECOMMENDED_COLUMNS, displayCount)
-                if (firstRowCount > 0) add(firstRowCount)
-                val secondRowCount = (displayCount - HOME_RECOMMENDED_COLUMNS).coerceAtLeast(0) + 1
-                add(secondRowCount)
-            }
-            macCmsSections.forEach { section ->
-                val displayCount = section.items.size.coerceAtMost(HOME_SECTION_MAX_ITEMS)
-                add(displayCount + if (section.items.isNotEmpty()) 1 else 0)
-            }
-        }
-    }
-    val rowFocusRequesters = remember(rowSpecs) {
-        rowSpecs.map { itemCount -> List(itemCount) { FocusRequester() } }
-    }
-    val macCmsRowFocusRequesters = remember(macCmsSections) {
-        macCmsSections.map { section ->
-            val displayCount = section.items.size.coerceAtMost(HOME_SECTION_MAX_ITEMS)
-            val totalItems = displayCount + if (section.items.isNotEmpty()) 1 else 0
-            List(totalItems) { FocusRequester() }
-        }
-    }
-    val headerFocusRequesters = remember { List(4) { FocusRequester() } }
+    // 内容区按上键回到侧栏（右上角功能已迁入侧栏）
+    val headerFocusRequesters = sidebarFocusRequesters
 
+    val selectedDiscoverFocusRequester = remember(discoverTab, discoverTabs, discoverTabFocusRequesters) {
+        val idx = discoverTabs.indexOf(discoverTab).coerceAtLeast(0)
+        discoverTabFocusRequesters.getOrNull(idx)
+    }
+    // 历史区稳定锚点（非 Lazy 回收）
+    val historyFirstFocusRequester = remember { FocusRequester() }
+    val historyLastFocusRequester = remember { FocusRequester() }
+    val historyAllFocusRequester = remember { FocusRequester() }
+    val discoverFirstCardFocusRequester = remember { FocusRequester() }
+    val homeListState = rememberTvLazyListState()
+    // LazyColumn：0=历史标题，1=历史卡片行
+    val historyCardsListIndex = 1
+    // 有历史：0标题 1卡片 2spacer 3发现头 4spacer 5网格；无历史：0发现头 1spacer 2网格
+    val discoverGridListIndex = if (recentWatchHistory.isNotEmpty()) 5 else 2
+
+    var didInitialContentFocus by remember { mutableStateOf(false) }
+
+    fun focusFirstHistoryCard(): Boolean =
+        historyFirstFocusRequester.tryRequestFocus()
+
+    fun focusDiscoverSelectedOrFirst(): Boolean {
+        if (selectedDiscoverFocusRequester?.tryRequestFocus() == true) return true
+        return discoverTabFocusRequesters.firstOrNull()?.tryRequestFocus() == true
+    }
+
+    /** 滚到历史行并聚焦首卡；返回是否已开始处理（调用方用于消费按键） */
+    fun focusHistorySection(): Boolean {
+        if (recentWatchHistory.isEmpty()) return false
+        homeFocusScope.launch {
+            // 仅在历史行不可见时滚动，避免已在顶部再 scroll 造成整页跳动
+            if (homeListState.firstVisibleItemIndex > historyCardsListIndex) {
+                runCatching { homeListState.scrollToItem(historyCardsListIndex) }
+                delay(64)
+            }
+            repeat(6) {
+                if (focusFirstHistoryCard()) return@launch
+                delay(50)
+            }
+        }
+        return true
+    }
+
+    /** 把焦点从内容桥分散到真实控件（优先历史卡）；已在顶部则不滚动 */
+    fun disperseContentFocus() {
+        homeFocusScope.launch {
+            if (recentWatchHistory.isNotEmpty()) {
+                if (homeListState.firstVisibleItemIndex > historyCardsListIndex) {
+                    runCatching { homeListState.scrollToItem(historyCardsListIndex) }
+                    delay(64)
+                }
+                repeat(6) {
+                    if (focusFirstHistoryCard()) return@launch
+                    delay(50)
+                }
+            }
+            focusDiscoverSelectedOrFirst()
+        }
+    }
+
+    fun focusPrimaryHomeContent(): Boolean {
+        if (focusFirstHistoryCard()) return true
+        if (focusDiscoverSelectedOrFirst()) return true
+        return contentFocusRequester.tryRequestFocus()
+    }
+
+    /** 内容区任意左缘：只回到当前侧栏选中项（首页区→首页），禁止几何乱跳到其它栏 */
+    fun focusSelectedSidebar(): Boolean {
+        val idx = HomeSidebarItem.ordered.indexOf(selectedSidebarItem).coerceAtLeast(0)
+        val fr = sidebarFocusRequesters.getOrNull(idx) ?: return false
+        railExpanded = true
+        return fr.tryRequestFocus()
+    }
+
+    /** 用户首按键：焦点落到「最新推荐」，并锁列表在顶部，避免整页跳动 */
+    fun focusRecommendTabWithoutJump() {
+        homeFocusScope.launch {
+            runCatching { homeListState.scrollToItem(0) }
+            val ok = focusDiscoverSelectedOrFirst()
+            // 获焦可能触发 Lazy 对齐滚动，连续两帧拉回顶部，避免肉眼可见跳动
+            withFrameNanos { }
+            runCatching { homeListState.scrollToItem(0) }
+            withFrameNanos { }
+            runCatching { homeListState.scrollToItem(0) }
+            if (!ok) {
+                contentFocusRequester.tryRequestFocus()
+            }
+        }
+    }
+
+    // 开屏：列表置顶 + 隐形焦点槽获焦（无可见光标）；等用户按键再落到「最新推荐」
     LaunchedEffect(Unit) {
-        delay(100)
-        headerFocusRequesters[0].tryRequestFocus()
+        runCatching { homeListState.scrollToItem(0) }
+        delay(60)
+        repeat(12) {
+            if (initialFocusSink.tryRequestFocus()) {
+                didInitialContentFocus = true
+                return@LaunchedEffect
+            }
+            delay(40)
+        }
+    }
+
+    // 发现区分页后：滚到网格顶部并聚焦本页第一张卡
+    var lastDiscoverPage by remember { mutableStateOf(macCmsHomeState.discoverPage) }
+    LaunchedEffect(
+        macCmsHomeState.discoverPage,
+        discoverItems.firstOrNull()?.vodId,
+        selectedSidebarItem
+    ) {
+        if (selectedSidebarItem != HomeSidebarItem.HOME) return@LaunchedEffect
+        val pageChanged = lastDiscoverPage != macCmsHomeState.discoverPage
+        lastDiscoverPage = macCmsHomeState.discoverPage
+        if (!pageChanged || discoverItems.isEmpty()) return@LaunchedEffect
+        runCatching { homeListState.scrollToItem(discoverGridListIndex) }
+        delay(48)
+        repeat(6) {
+            if (discoverFirstCardFocusRequester.tryRequestFocus()) return@LaunchedEffect
+            delay(40)
+        }
+    }
+
+    val sidebarSections = remember(macCmsSections, selectedSidebarItem) {
+        macCmsSections.forSidebar(selectedSidebarItem)
+    }
+    LaunchedEffect(selectedSidebarItem, sidebarSections.map { it.sectionKey }) {
+        if (selectedSidebarItem.isCategory) {
+            macCmsHomeViewModel.selectCategoryPanel(selectedSidebarItem)
+            return@LaunchedEffect
+        }
+        val keys = sidebarSections
+            .filter { !it.isLoaded && !it.isLoading }
+            .map { it.sectionKey }
+        if (keys.isNotEmpty()) {
+            macCmsHomeViewModel.ensureSectionsLoaded(keys)
+        }
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -345,9 +511,32 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(BackgroundDark)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                // 开屏无可见光标：用户第一次方向键/确认 → 「最新推荐」，且不带动整页跳动
+                if (waitingFirstUserKey && selectedSidebarItem == HomeSidebarItem.HOME) {
+                    when (keyEvent.key) {
+                        Key.DirectionDown,
+                        Key.DirectionUp,
+                        Key.DirectionLeft,
+                        Key.DirectionRight,
+                        Key.DirectionCenter,
+                        Key.Enter -> {
+                            waitingFirstUserKey = false
+                            focusRecommendTabWithoutJump()
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
             .onKeyEvent { keyEvent ->
                 if (keyEvent.key == Key.Menu && keyEvent.type == KeyEventType.KeyUp) {
-                    bottomBarFirstTabFocusRequester.tryRequestFocus()
+                    waitingFirstUserKey = false
+                    railExpanded = true
+                    sidebarFocusRequesters.first().tryRequestFocus()
                     true
                 } else {
                     false
@@ -357,192 +546,264 @@ fun HomeScreen(
         val showVersionBadgeOverlay =
             hasUpdate && versionInfo != null && showTopVersionBadge
 
-        TvLazyColumn(
+        // 隐形焦点槽：开屏占住焦点，不显示选中态、不滚动列表
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .focusRequester(contentFocusRequester),
-            contentPadding = PaddingValues(bottom = 100.dp),
-            pivotOffsets = PivotOffsets(parentFraction = 0.1f)
-        ) {
-            var rowIndexCursor = 0
-            // Header
-            item {
-                HomeHeader(
-                    onSearchClick = onNavigateToSearch,
-                    onFavoritesClick = onNavigateToFavorites,
-                    onRefreshClick = {
-                        if (!isHomeRefreshing) {
-                            macCmsHomeViewModel.loadHome(forceRefresh = true)
+                .size(1.dp)
+                .align(Alignment.TopStart)
+                .focusRequester(initialFocusSink)
+                .focusable()
+        )
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            HomeHeader(
+                isRefreshing = isHomeRefreshing,
+                notification = currentNotification
+            )
+
+            // 内容区占满；侧栏叠在左侧展开，不推动右侧布局
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                val contentGutter = (HOME_SIDEBAR_COLLAPSED_WIDTH_DP + 20).dp
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = contentGutter)
+                ) {
+                    // 首页内容焦点桥：侧栏右键兜底；开屏首焦不走这里
+                    if (selectedSidebarItem == HomeSidebarItem.HOME) {
+                        Box(
+                            modifier = Modifier
+                                .size(1.dp)
+                                .align(Alignment.TopStart)
+                                .focusRequester(contentFocusRequester)
+                                .focusable()
+                                .onFocusChanged { state ->
+                                    if (state.isFocused && !waitingFirstUserKey) {
+                                        disperseContentFocus()
+                                    }
+                                }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown) {
+                                        return@onPreviewKeyEvent false
+                                    }
+                                    when (event.key) {
+                                        Key.DirectionDown,
+                                        Key.DirectionUp,
+                                        Key.DirectionLeft,
+                                        Key.DirectionRight,
+                                        Key.DirectionCenter,
+                                        Key.Enter -> {
+                                            disperseContentFocus()
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
+                    }
+                    // 内容区轻量切换动效：只做 alpha/位移，不拆焦点树（侧栏确认后仍钉在原按钮）
+                    val sidebarItem = selectedSidebarItem
+                    val panelAlpha = remember { Animatable(1f) }
+                    val panelOffsetX = remember { Animatable(0f) }
+                    LaunchedEffect(sidebarItem) {
+                        panelAlpha.snapTo(0.28f)
+                        panelOffsetX.snapTo(18f)
+                        launch {
+                            panelAlpha.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                            )
                         }
-                    },
-                    isRefreshing = isHomeRefreshing,
-                    notification = currentNotification,
-                    firstRowFocusRequesters = rowFocusRequesters.firstOrNull(),
-                    headerFocusRequesters = headerFocusRequesters,
-                    fallbackContentFocusRequester = contentFocusRequester,
-                    bottomNavigationFirstTabFocusRequester = bottomBarFirstTabFocusRequester,
-                    onFocusedColumnChanged = { focusedColumnIndex = it.coerceIn(0, 3) },
-                    showVersionUpdateBadge = showVersionBadgeOverlay,
-                    versionUpdateBadgeFocusRequester = versionUpdateBadgeFocusRequester
-                )
-            }
+                        panelOffsetX.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = panelAlpha.value
+                                translationX = panelOffsetX.value
+                            }
+                    ) {
+                    if (sidebarItem == HomeSidebarItem.HOME) {
+                        TvLazyColumn(
+                            state = homeListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 32.dp),
+                            // 获焦对齐略偏上，避免历史卡被拽到贴顶挡住「历史记录」标题
+                            pivotOffsets = PivotOffsets(parentFraction = 0.18f)
+                        ) {
+                            if (recentWatchHistory.isNotEmpty()) {
+                                val historyDisplayCount =
+                                    recentWatchHistory.size.coerceAtMost(HOME_SECTION_MAX_ITEMS)
+                                val historyShowMore =
+                                    recentWatchHistory.size > HOME_SECTION_MAX_ITEMS
+                                // 仅一张卡时首末同一节点，只能挂一个 FocusRequester
+                                val historyLastRequester =
+                                    if (historyDisplayCount <= 1 && !historyShowMore) {
+                                        historyFirstFocusRequester
+                                    } else {
+                                        historyLastFocusRequester
+                                    }
+                                item {
+                                    HomeHistorySectionHeader(
+                                        onViewAll = onNavigateToRecentWatching,
+                                        allHistoryFocusRequester = historyAllFocusRequester,
+                                        // 全部历史：左/下 → 最右侧历史卡片
+                                        lastCardFocusRequester = historyLastRequester
+                                    )
+                                }
+                                item {
+                                    RecentWatchingRow(
+                                        watchHistoryItems = recentWatchHistory,
+                                        onItemClick = onPlayFromHistory,
+                                        showMore = historyShowMore,
+                                        onMoreClick = onNavigateToRecentWatching,
+                                        firstCardFocusRequester = historyFirstFocusRequester,
+                                        lastCardFocusRequester = historyLastRequester,
+                                        // 卡片上移 / 末卡右移 → 全部历史
+                                        allHistoryFocusRequester = historyAllFocusRequester,
+                                        onFocusedColumnChanged = { focusedColumnIndex = it.coerceIn(0, 3) },
+                                        // 下键落到当前选中发现栏（如动漫），不要几何落到电影
+                                        downFocusRequester = selectedDiscoverFocusRequester,
+                                        // 首卡左移 → 当前侧栏（首页）
+                                        onMoveLeftToSidebar = { focusSelectedSidebar() }
+                                    )
+                                }
+                                item { Spacer(modifier = Modifier.height(20.dp)) }
+                            }
 
-            // 最近播放栏目 - 只有数据时才显示
-            if (recentWatchHistory.isNotEmpty()) {
-                item {
-                    SectionTitle(
-                        title = "最近播放",
-                        accentColor = PrimaryYellow
-                    )
-                }
-                item {
-                    RecentWatchingRow(
-                        watchHistoryItems = recentWatchHistory,
-                        onItemClick = onPlayFromHistory,
-                        showMore = recentWatchHistory.size > HOME_SECTION_MAX_ITEMS,
-                        onMoreClick = onNavigateToRecentWatching,
-                        currentRowFocusRequesters = rowFocusRequesters.getOrNull(rowIndexCursor),
-                        headerFocusRequesters = headerFocusRequesters,
-                        isFirstContentRow = rowIndexCursor == 0,
-                        onFocusedColumnChanged = { focusedColumnIndex = it.coerceIn(0, 3) },
-                        showTopVersionBadge = showVersionBadgeOverlay,
-                        topVersionBadgeFocusRequester = versionUpdateBadgeFocusRequester
-                    )
-                }
-                rowIndexCursor++
-                item { Spacer(modifier = Modifier.height(32.dp)) }
-            }
+                            item {
+                                HomeDiscoverHeader(
+                                    selectedTab = discoverTab,
+                                    onTabSelected = { macCmsHomeViewModel.selectDiscoverTab(it) },
+                                    tabFocusRequesters = discoverTabFocusRequesters,
+                                    recommendEmpty = recommendEmpty,
+                                    // 上键：先滚到历史行再聚焦首卡（非 Lazy 行，附着稳定）
+                                    onMoveUp = { focusHistorySection() },
+                                    onMoveLeft = { focusSelectedSidebar() }
+                                )
+                            }
+                            item { Spacer(modifier = Modifier.height(12.dp)) }
 
-            // 最新推荐栏目 - 推荐等级 9，两行六列；刷新时先出固定骨架
-            if (showRecommendedSkeleton || recommendedItems.isNotEmpty()) {
-                item {
-                    SectionTitle(
-                        title = "最新推荐",
-                        accentColor = Color(0xFFf97316)
-                    )
-                }
-                item {
-                    if (showRecommendedSkeleton) {
-                        RecommendedSkeletonSection()
-                    } else {
-                        RecommendedVodSection(
-                            items = recommendedItems,
+                            when {
+                                !macCmsHomeState.isConfigured -> item {
+                                    HomePanelEmpty(
+                                        text = macCmsHomeState.error ?: "请先在设置中配置 MacCMS 服务器"
+                                    )
+                                }
+                                else -> {
+                                    // 始终用定高网格占位：空结果也不换成矮的 Empty，避免切分类整页塌陷跳动
+                                    item {
+                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                            HomeDiscoverGrid(
+                                                items = discoverItems,
+                                                onItemClick = { vod ->
+                                                    macCmsHomeViewModel.cacheVodForDetail(vod)
+                                                    onNavigateToDetail(MacCmsIds.encode(vod.vodId))
+                                                },
+                                                showSkeleton = showDiscoverSkeleton,
+                                                onMoveUp = {
+                                                    selectedDiscoverFocusRequester?.tryRequestFocus() == true
+                                                },
+                                                onMoveLeft = { focusSelectedSidebar() },
+                                                firstCardFocusRequester = discoverFirstCardFocusRequester
+                                            )
+                                            if (!showDiscoverSkeleton && discoverItems.isEmpty()) {
+                                                HomePanelEmpty(
+                                                    text = macCmsHomeState.discoverError
+                                                        ?: macCmsHomeState.error
+                                                        ?: "暂无内容",
+                                                    loading = macCmsHomeState.isDiscoverLoading
+                                                )
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        HomeDiscoverPager(
+                                            currentPage = macCmsHomeState.discoverPage,
+                                            totalPages = macCmsHomeState.discoverPageCount.coerceAtLeast(1),
+                                            totalCount = macCmsHomeState.discoverTotal,
+                                            enabled = !macCmsHomeState.isDiscoverLoading,
+                                            onPrev = {
+                                                macCmsHomeViewModel.loadDiscoverPage(
+                                                    macCmsHomeState.discoverPage - 1
+                                                )
+                                            },
+                                            onNext = {
+                                                macCmsHomeViewModel.loadDiscoverPage(
+                                                    macCmsHomeState.discoverPage + 1
+                                                )
+                                            },
+                                            onMoveLeft = { focusSelectedSidebar() }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (sidebarItem.isContent) {
+                        HomeCategoryPanel(
+                            sidebarItem = sidebarItem,
+                            items = macCmsHomeState.categoryPanelItems,
+                            currentPage = macCmsHomeState.categoryPanelPage,
+                            totalPages = macCmsHomeState.categoryPanelPageCount,
+                            totalCount = macCmsHomeState.categoryPanelTotal,
+                            isConfigured = macCmsHomeState.isConfigured,
+                            error = macCmsHomeState.categoryPanelError ?: macCmsHomeState.error,
+                            isLoading = macCmsHomeState.isCategoryPanelLoading ||
+                                (macCmsHomeState.isLoading &&
+                                    macCmsHomeState.categoryPanelItems.isEmpty()),
+                            contentFocusRequester = contentFocusRequester,
+                            onMoveLeftToSidebar = { focusSelectedSidebar() },
+                            onPrevPage = {
+                                macCmsHomeViewModel.loadCategoryPanelPage(
+                                    macCmsHomeState.categoryPanelPage - 1
+                                )
+                            },
+                            onNextPage = {
+                                macCmsHomeViewModel.loadCategoryPanelPage(
+                                    macCmsHomeState.categoryPanelPage + 1
+                                )
+                            },
                             onItemClick = { vod ->
                                 macCmsHomeViewModel.cacheVodForDetail(vod)
                                 onNavigateToDetail(MacCmsIds.encode(vod.vodId))
-                            },
-                            onMoreClick = onNavigateToRecommended,
-                            rowFocusRequesters = rowFocusRequesters,
-                            firstRowIndex = rowIndexCursor,
-                            headerFocusRequesters = headerFocusRequesters,
-                            isFirstContentRow = rowIndexCursor == 0,
-                            onFocusedColumnChanged = { focusedColumnIndex = it.coerceIn(0, 3) },
-                            showTopVersionBadge = showVersionBadgeOverlay,
-                            topVersionBadgeFocusRequester = versionUpdateBadgeFocusRequester
-                        )
-                    }
-                }
-                item { Spacer(modifier = Modifier.height(32.dp)) }
-                rowIndexCursor += 2
-            }
-
-            // MacCMS 分类内容行（分块加载：有内容先展示，仅在全空时显示加载圈）
-            if (!macCmsHomeState.isConfigured) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = macCmsHomeState.error ?: "请先在设置中配置 MacCMS 服务器",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextMuted
-                        )
-                    }
-                }
-            } else {
-                if (showInitialSectionSkeletons) {
-                    repeat(HOME_INITIAL_LOAD_SECTIONS) { skeletonIndex ->
-                        item {
-                            SectionTitle(
-                                title = "加载中",
-                                accentColor = Color(0xFF6b7280)
-                            )
-                        }
-                        item {
-                            MacCmsSkeletonRow(cardCount = HOME_SKELETON_CARD_COUNT)
-                        }
-                        item { Spacer(modifier = Modifier.height(32.dp)) }
-                        rowIndexCursor++
-                    }
-                } else {
-                    macCmsSections.forEachIndexed { sectionIndex, section ->
-                        val showSectionSkeleton = section.items.isEmpty() &&
-                            (section.isLoading || !section.isLoaded)
-                        item {
-                            SectionTitle(
-                                title = if (showSectionSkeleton) {
-                                    section.typeName
-                                } else {
-                                    "${section.typeName} (${section.total})"
-                                },
-                                accentColor = accentColorForCategory(section.typeName)
-                            )
-                        }
-                        item {
-                            MacCmsVodRow(
-                                items = section.items,
-                                onItemClick = { vod ->
-                                    macCmsHomeViewModel.cacheVodForDetail(vod)
-                                    onNavigateToDetail(MacCmsIds.encode(vod.vodId))
-                                },
-                                showMore = section.items.isNotEmpty(),
-                                moreLabel = "更多",
-                                onMoreClick = {
-                                    onNavigateToFilter(section.typeId, section.navTypeId ?: -1)
-                                },
-                                currentRowFocusRequesters = macCmsRowFocusRequesters.getOrNull(sectionIndex),
-                                headerFocusRequesters = headerFocusRequesters,
-                                isFirstContentRow = rowIndexCursor == 0,
-                                onFocusedColumnChanged = { focusedColumnIndex = it.coerceIn(0, 3) },
-                                showTopVersionBadge = showVersionBadgeOverlay,
-                                topVersionBadgeFocusRequester = versionUpdateBadgeFocusRequester,
-                                showSkeleton = showSectionSkeleton,
-                                skeletonCount = HOME_SKELETON_CARD_COUNT
-                            )
-                        }
-                        item { Spacer(modifier = Modifier.height(32.dp)) }
-                        rowIndexCursor++
-                    }
-                }
-                if (macCmsSections.isEmpty() &&
-                    recommendedItems.isEmpty() &&
-                    !showRecommendedSkeleton &&
-                    !showInitialSectionSkeletons
-                ) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (macCmsHomeState.isLoading || macCmsHomeState.isLoadingSections) {
-                                CircularProgressIndicator(color = PrimaryYellow)
-                            } else {
-                                Text(
-                                    text = macCmsHomeState.error ?: "暂无内容",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextMuted
-                                )
                             }
-                        }
+                        )
                     }
+                    } // panel switch graphicsLayer
                 }
-            }
 
+                HomeCapsuleSidebar(
+                    selectedItem = selectedSidebarItem,
+                    expanded = railExpanded,
+                    onExpandedChange = { railExpanded = it },
+                    // 焦点只预览高亮，不切右侧整页（Marco：rail focus ≠ content commit）
+                    onItemFocused = { item ->
+                        focusedSidebarItem = item
+                    },
+                    onItemClick = { handleSidebarAction(it) },
+                    onMoveToContent = {
+                        // 右键进入内容：若焦点停在分类上则先提交再进入
+                        val preview = focusedSidebarItem
+                        if (preview != null && preview.isContent && preview != selectedSidebarItem) {
+                            selectedSidebarItem = preview
+                        }
+                        focusPrimaryHomeContent()
+                    },
+                    itemFocusRequesters = sidebarFocusRequesters,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .zIndex(8f)
+                )
+            }
         }
 
         if (showVersionBadgeOverlay) {
@@ -566,30 +827,6 @@ fun HomeScreen(
                 )
             }
         }
-
-        // Bottom Navigation - Fixed at bottom
-        BottomNavigationBar(
-            selectedTab = selectedTab,
-            onTabSelected = { index ->
-                selectedTab = index
-                when (index) {
-                    0 -> { /* Home - already here */ }
-                    1 -> onNavigateToFilter(-1, -1)
-                    2 -> onNavigateToSettings()
-                }
-            },
-            onExitNavigation = {
-                // 按上键退出导航栏，将焦点返回到内容区域
-                requestFirstAvailableFocus(
-                    macCmsRowFocusRequesters.lastOrNull()?.getOrNull(0),
-                    rowFocusRequesters.firstOrNull()?.getOrNull(0),
-                    contentFocusRequester
-                )
-            },
-            hasUpdate = hasUpdate,
-            firstTabFocusRequester = bottomBarFirstTabFocusRequester,
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
 
         // 版本更新对话框
         if (showVersionUpdateDialog && versionInfo != null) {
@@ -618,263 +855,51 @@ fun HomeScreen(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun HomeHeader(
-    onSearchClick: () -> Unit,
-    onFavoritesClick: () -> Unit,
-    onRefreshClick: () -> Unit,
     isRefreshing: Boolean = false,
-    notification: com.lemon.yingshi.tv.domain.model.Notification? = null,
-    firstRowFocusRequesters: List<FocusRequester>? = null,
-    headerFocusRequesters: List<FocusRequester>,
-    fallbackContentFocusRequester: FocusRequester,
-    bottomNavigationFirstTabFocusRequester: FocusRequester,
-    onFocusedColumnChanged: (Int) -> Unit,
-    showVersionUpdateBadge: Boolean = false,
-    versionUpdateBadgeFocusRequester: FocusRequester? = null
+    notification: com.lemon.yingshi.tv.domain.model.Notification? = null
 ) {
-    val hasContentRowBelow = !firstRowFocusRequesters.isNullOrEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 48.dp, vertical = 24.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(start = 24.dp, end = 48.dp, top = 20.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Logo and Navigation
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Logo - Using complete launcher icon with rounded corners
-            val context = androidx.compose.ui.platform.LocalContext.current
-            val drawable = context.getDrawable(R.mipmap.ic_launcher)
-            drawable?.let {
-                Image(
-                    bitmap = it.toBitmap().asImageBitmap(),
-                    contentDescription = "Logo",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Text(
-                text = "柠檬影视TV",
-                style = MaterialTheme.typography.headlineMedium,
-                color = TextPrimary
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val drawable = context.getDrawable(R.mipmap.ic_launcher)
+        drawable?.let {
+            Image(
+                bitmap = it.toBitmap().asImageBitmap(),
+                contentDescription = "Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp))
             )
-
-            // 通知栏（靠近左边）
-            if (notification != null) {
-                Spacer(modifier = Modifier.width(24.dp))
-                com.lemon.yingshi.tv.ui.components.NotificationBar(
-                    notification = notification,
-                    modifier = Modifier.width(520.dp)
-                )
-            }
-
         }
 
-        // 右侧：Search, Refresh, Sync Status and User
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 刷新按钮
-            IconButton(
-                onClick = onRefreshClick,
-                colors = IconButtonDefaults.colors(
-                    containerColor = Color.Transparent,
-                    contentColor = if (isRefreshing) TextMuted else TextSecondary,
-                    focusedContainerColor = PrimaryYellow,
-                    focusedContentColor = BackgroundDark
-                ),
-                modifier = Modifier
-                    .focusRequester(headerFocusRequesters[0])
-                    .onFocusChanged { if (it.isFocused) onFocusedColumnChanged(0) }
-                    .onPreviewKeyEvent { keyEvent ->
-                        when {
-                            navigateUpToVersionBadge(
-                                keyEvent,
-                                showVersionUpdateBadge,
-                                versionUpdateBadgeFocusRequester
-                            ) -> true
-                            keyEvent.key == Key.DirectionDown && keyEvent.type == KeyEventType.KeyDown -> {
-                                if (hasContentRowBelow) {
-                                    requestFirstAvailableFocus(
-                                        firstRowFocusRequesters?.getOrNull(0),
-                                        fallbackContentFocusRequester
-                                    )
-                                } else {
-                                    bottomNavigationFirstTabFocusRequester.tryRequestFocus()
-                                }
-                                true
-                            }
-                            else -> false
-                        }
-                    }
-            ) {
-                if (isRefreshing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        color = PrimaryYellow,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "刷新首页",
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-            
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Text(
+            text = "柠檬影视TV",
+            style = MaterialTheme.typography.headlineMedium,
+            color = TextPrimary
+        )
+
+        if (isRefreshing) {
             Spacer(modifier = Modifier.width(16.dp))
-            
-            // 搜索按钮
-            IconButton(
-                onClick = onSearchClick,
-                colors = IconButtonDefaults.colors(
-                    containerColor = Color.Transparent,
-                    contentColor = TextSecondary,
-                    focusedContainerColor = PrimaryYellow,
-                    focusedContentColor = BackgroundDark
-                ),
-                modifier = Modifier
-                    .focusRequester(headerFocusRequesters[1])
-                    .onFocusChanged { if (it.isFocused) onFocusedColumnChanged(1) }
-                    .onPreviewKeyEvent { keyEvent ->
-                        when {
-                            navigateUpToVersionBadge(
-                                keyEvent,
-                                showVersionUpdateBadge,
-                                versionUpdateBadgeFocusRequester
-                            ) -> true
-                            keyEvent.key == Key.Enter && keyEvent.type == KeyEventType.KeyUp -> {
-                                onSearchClick()
-                                true
-                            }
-                            keyEvent.key == Key.DirectionCenter && keyEvent.type == KeyEventType.KeyUp -> {
-                                onSearchClick()
-                                true
-                            }
-                            keyEvent.key == Key.DirectionDown && keyEvent.type == KeyEventType.KeyDown -> {
-                                if (hasContentRowBelow) {
-                                    requestFirstAvailableFocus(
-                                        firstRowFocusRequesters?.getOrNull(0),
-                                        fallbackContentFocusRequester
-                                    )
-                                } else {
-                                    bottomNavigationFirstTabFocusRequester.tryRequestFocus()
-                                }
-                                true
-                            }
-                            else -> false
-                        }
-                    }
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = "搜索",
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                color = PrimaryYellow,
+                strokeWidth = 2.dp
+            )
+        }
 
-            Spacer(modifier = Modifier.width(16.dp))
-
-            // 收藏按钮
-            IconButton(
-                onClick = onFavoritesClick,
-                colors = IconButtonDefaults.colors(
-                    containerColor = Color.Transparent,
-                    contentColor = TextSecondary,
-                    focusedContainerColor = PrimaryYellow,
-                    focusedContentColor = BackgroundDark
-                ),
-                modifier = Modifier
-                    .focusRequester(headerFocusRequesters[2])
-                    .onFocusChanged { if (it.isFocused) onFocusedColumnChanged(2) }
-                    .onPreviewKeyEvent { keyEvent ->
-                        when {
-                            navigateUpToVersionBadge(
-                                keyEvent,
-                                showVersionUpdateBadge,
-                                versionUpdateBadgeFocusRequester
-                            ) -> true
-                            keyEvent.key == Key.Enter && keyEvent.type == KeyEventType.KeyUp -> {
-                                onFavoritesClick()
-                                true
-                            }
-                            keyEvent.key == Key.DirectionCenter && keyEvent.type == KeyEventType.KeyUp -> {
-                                onFavoritesClick()
-                                true
-                            }
-                            keyEvent.key == Key.DirectionDown && keyEvent.type == KeyEventType.KeyDown -> {
-                                if (hasContentRowBelow) {
-                                    requestFirstAvailableFocus(
-                                        firstRowFocusRequesters?.getOrNull(0),
-                                        fallbackContentFocusRequester
-                                    )
-                                } else {
-                                    bottomNavigationFirstTabFocusRequester.tryRequestFocus()
-                                }
-                                true
-                            }
-                            else -> false
-                        }
-                    }
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Favorite,
-                    contentDescription = "收藏",
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            // User Avatar
-            IconButton(
-                onClick = { /* User profile action */ },
-                colors = IconButtonDefaults.colors(
-                    containerColor = SurfaceDark,
-                    contentColor = TextSecondary,
-                    focusedContainerColor = PrimaryYellow,
-                    focusedContentColor = BackgroundDark
-                ),
-                modifier = Modifier
-                    .focusRequester(headerFocusRequesters[3])
-                    .onFocusChanged { if (it.isFocused) onFocusedColumnChanged(3) }
-                    .onPreviewKeyEvent { keyEvent ->
-                        when {
-                            navigateUpToVersionBadge(
-                                keyEvent,
-                                showVersionUpdateBadge,
-                                versionUpdateBadgeFocusRequester
-                            ) -> true
-                            keyEvent.key == Key.DirectionDown && keyEvent.type == KeyEventType.KeyDown -> {
-                                if (hasContentRowBelow) {
-                                    requestFirstAvailableFocus(
-                                        firstRowFocusRequesters?.getOrNull(0),
-                                        fallbackContentFocusRequester
-                                    )
-                                } else {
-                                    bottomNavigationFirstTabFocusRequester.tryRequestFocus()
-                                }
-                                true
-                            }
-                            else -> false
-                        }
-                    }
-                    .size(40.dp)
-                    .clip(CircleShape)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Person,
-                    contentDescription = "User",
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+        if (notification != null) {
+            Spacer(modifier = Modifier.width(24.dp))
+            com.lemon.yingshi.tv.ui.components.NotificationBar(
+                notification = notification,
+                modifier = Modifier.width(520.dp)
+            )
         }
     }
 }
@@ -971,119 +996,179 @@ private fun SectionTitle(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun RecentWatchingRow(
-    watchHistoryItems: List<com.lemon.yingshi.tv.domain.service.WatchHistoryItem>,
-    onItemClick: (com.lemon.yingshi.tv.domain.service.WatchHistoryItem) -> Unit,
-    showMore: Boolean = false,
-    onMoreClick: () -> Unit = {},
-    currentRowFocusRequesters: List<FocusRequester>?,
-    headerFocusRequesters: List<FocusRequester>,
-    isFirstContentRow: Boolean,
-    onFocusedColumnChanged: (Int) -> Unit,
-    showTopVersionBadge: Boolean = false,
-    topVersionBadgeFocusRequester: FocusRequester? = null
+private fun HomeHistorySectionHeader(
+    onViewAll: () -> Unit,
+    allHistoryFocusRequester: FocusRequester,
+    lastCardFocusRequester: FocusRequester
 ) {
-    val displayCount = watchHistoryItems.size.coerceAtMost(HOME_SECTION_MAX_ITEMS)
-    val totalItems = displayCount + if (showMore) 1 else 0
-
-    TvLazyRow(
-        contentPadding = PaddingValues(start = 48.dp, end = 120.dp),
-        horizontalArrangement = Arrangement.spacedBy(24.dp),
-        pivotOffsets = PivotOffsets(parentFraction = 0.2f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 20.dp, top = 8.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        items(
-            count = totalItems,
-            key = { index ->
-                if (index < displayCount) {
-                    watchHistoryItems[index].id
-                } else {
-                    "more_recent_watching"
-                }
-            }
-        ) { index ->
-            if (index < displayCount) {
-                val historyItem = watchHistoryItems[index]
-                RecentCard(
-                    historyItem = historyItem,
-                    onClick = { onItemClick(historyItem) },
-                    modifier = Modifier
-                        .then(
-                            currentRowFocusRequesters
-                                ?.getOrNull(index)
-                                ?.let { Modifier.focusRequester(it) }
-                                ?: Modifier
-                        )
-                        .onFocusChanged { if (it.isFocused) onFocusedColumnChanged(index.coerceAtMost(2)) }
-                        .focusProperties {
-                            if (isFirstContentRow) {
-                                up = if (showTopVersionBadge && topVersionBadgeFocusRequester != null) {
-                                    topVersionBadgeFocusRequester
-                                } else {
-                                    headerFocusRequesters[index.coerceAtMost(headerFocusRequesters.lastIndex)]
-                                }
-                            }
-                        }
+        Box(
+            modifier = Modifier
+                .width(4.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(PrimaryYellow)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = "历史记录",
+            style = MaterialTheme.typography.headlineSmall,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        var allHistoryFocused by remember { mutableStateOf(false) }
+        Card(
+            onClick = onViewAll,
+            modifier = Modifier
+                .focusRequester(allHistoryFocusRequester)
+                .onFocusChanged { allHistoryFocused = it.isFocused }
+                // 全部历史：左/下 → 最右历史卡；上键原地（上面没有了）
+                .safeFocusMove(
+                    left = lastCardFocusRequester,
+                    down = lastCardFocusRequester,
+                    onUp = { true }
+                ),
+            scale = CardDefaults.scale(
+                scale = 1f,
+                focusedScale = 1f,
+                pressedScale = 0.98f
+            ),
+            shape = CardDefaults.shape(shape = RoundedCornerShape(50)),
+            colors = CardDefaults.colors(
+                containerColor = Color.Transparent,
+                focusedContainerColor = PrimaryYellow,
+                pressedContainerColor = PrimaryYellow.copy(alpha = 0.85f)
+            ),
+            border = CardDefaults.border(
+                border = Border(
+                    border = BorderStroke(0.dp, Color.Transparent),
+                    shape = RoundedCornerShape(50)
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(0.dp, Color.Transparent),
+                    shape = RoundedCornerShape(50)
                 )
-            } else {
-                MoreMediaCard(
-                    label = "更多",
-                    onClick = onMoreClick,
-                    width = 320.dp,
-                    height = 180.dp,
-                    modifier = Modifier
-                        .then(
-                            currentRowFocusRequesters
-                                ?.getOrNull(index)
-                                ?.let { Modifier.focusRequester(it) }
-                                ?: Modifier
-                        )
-                        .onFocusChanged { if (it.isFocused) onFocusedColumnChanged(index.coerceAtMost(2)) }
-                        .focusProperties {
-                            if (isFirstContentRow) {
-                                up = if (showTopVersionBadge && topVersionBadgeFocusRequester != null) {
-                                    topVersionBadgeFocusRequester
-                                } else {
-                                    headerFocusRequesters[index.coerceAtMost(headerFocusRequesters.lastIndex)]
-                                }
-                            }
-                        }
-                )
-            }
+            )
+        ) {
+            Text(
+                text = "全部历史 >",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (allHistoryFocused) Color.Black else TextPrimary
+            )
         }
     }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun RecentCard(
+private fun RecentWatchingRow(
+    watchHistoryItems: List<com.lemon.yingshi.tv.domain.service.WatchHistoryItem>,
+    onItemClick: (com.lemon.yingshi.tv.domain.service.WatchHistoryItem) -> Unit,
+    showMore: Boolean = false,
+    onMoreClick: () -> Unit = {},
+    firstCardFocusRequester: FocusRequester,
+    lastCardFocusRequester: FocusRequester,
+    allHistoryFocusRequester: FocusRequester,
+    onFocusedColumnChanged: (Int) -> Unit,
+    downFocusRequester: FocusRequester? = null,
+    onMoveLeftToSidebar: (() -> Boolean)? = null
+) {
+    val displayCount = watchHistoryItems.size.coerceAtMost(HOME_SECTION_MAX_ITEMS)
+    val scrollState = rememberScrollState()
+    // 最右侧可聚焦项：有「更多」则是更多，否则是最后一张历史卡
+    val lastHistoryIndex = (displayCount - 1).coerceAtLeast(0)
+
+    // 不用 TvLazyRow：条目少，常驻组合可保证 FocusRequester 附着
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(scrollState)
+            .padding(start = 16.dp, end = 32.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        for (index in 0 until displayCount) {
+            val historyItem = watchHistoryItems[index]
+            val isFirst = index == 0
+            val isLastHistory = index == lastHistoryIndex && !showMore
+            HistoryInfoCard(
+                historyItem = historyItem,
+                onClick = { onItemClick(historyItem) },
+                modifier = Modifier
+                    .then(
+                        when {
+                            // 单卡时 first==last，外层已传入同一 FocusRequester
+                            isFirst -> Modifier.focusRequester(firstCardFocusRequester)
+                            isLastHistory -> Modifier.focusRequester(lastCardFocusRequester)
+                            else -> Modifier
+                        }
+                    )
+                    .onFocusChanged { if (it.isFocused) onFocusedColumnChanged(index.coerceAtMost(2)) }
+                    .safeFocusMove(
+                        // 任一历史卡上移 → 全部历史
+                        up = allHistoryFocusRequester,
+                        down = downFocusRequester,
+                        // 首卡左移 → 当前侧栏；中间卡左右交给系统
+                        onLeft = if (isFirst) onMoveLeftToSidebar else null,
+                        // 最后一张历史卡右移 → 全部历史
+                        right = if (isLastHistory) allHistoryFocusRequester else null
+                    )
+            )
+        }
+        if (showMore) {
+            MoreMediaCard(
+                label = "更多",
+                onClick = onMoreClick,
+                width = 200.dp,
+                height = 96.dp,
+                modifier = Modifier
+                    .focusRequester(lastCardFocusRequester)
+                    .safeFocusMove(
+                        up = allHistoryFocusRequester,
+                        down = downFocusRequester,
+                        right = allHistoryFocusRequester
+                    )
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun HistoryInfoCard(
     historyItem: com.lemon.yingshi.tv.domain.service.WatchHistoryItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    
-    // 格式化时间显示
-    val watchedTime = formatDuration(historyItem.progress)
-    val remainingTime = if (historyItem.duration > 0) {
-        val remaining = historyItem.duration - historyItem.progress
-        if (remaining > 0) "剩余 ${formatDuration(remaining)}" else "已看完"
-    } else ""
-    
-    // 优先展示接口保存的集名/版本名（HD国语、第01集 等）
-    val displayTitle = historyItem.episodeTitle
+
+    val episodeLabel = historyItem.episodeTitle
         ?.takeIf { it.isNotBlank() }
-        ?.let { "${historyItem.title} $it" }
-        ?: historyItem.title
-    
-    val progressPercent = if (historyItem.duration > 0) {
-        (historyItem.progress.toFloat() / historyItem.duration).coerceIn(0f, 1f)
-    } else 0f
+        ?: historyItem.episodeNumber?.let { "第${it}集" }
+        ?: ""
+    val progressPercent = when {
+        historyItem.duration > 0 ->
+            (historyItem.progress.toFloat() / historyItem.duration).coerceIn(0f, 1f)
+        historyItem.progressPercent > 0 ->
+            (historyItem.progressPercent / 100f).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    val progressText = when {
+        historyItem.duration > 0 -> "已看 ${formatDuration(historyItem.progress)}"
+        progressPercent > 0 -> "已看 ${(progressPercent * 100).toInt()}%"
+        else -> "继续观看"
+    }
 
     Card(
         onClick = onClick,
         modifier = modifier
-            .width(320.dp)
-            .height(180.dp)
+            .width(220.dp)
+            .height(96.dp)
             .mousePrimaryClick { onClick() }
             .onFocusChanged { isFocused = it.isFocused },
         scale = CardDefaults.scale(
@@ -1093,114 +1178,103 @@ private fun RecentCard(
         ),
         colors = CardDefaults.colors(
             containerColor = SurfaceDark,
-            focusedContainerColor = PrimaryYellow.copy(alpha = 0.2f),
-            pressedContainerColor = PrimaryYellow.copy(alpha = 0.2f)
+            focusedContainerColor = PrimaryYellow.copy(alpha = 0.16f),
+            pressedContainerColor = PrimaryYellow.copy(alpha = 0.16f)
         ),
         border = CardDefaults.border(
             focusedBorder = Border(
-                border = BorderStroke(width = 2.dp, color = Color.White.copy(alpha = 0.5f)),
+                border = BorderStroke(width = 2.dp, color = Color.White.copy(alpha = 0.55f)),
                 shape = RoundedCornerShape(12.dp)
             )
         )
     ) {
-        Box {
-            val imageUrl = historyItem.coverImageModel()
-            if (imageUrl != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                        .data(imageUrl)
-                        .size(640, 360)
-                        .crossfade(false)
-                        .build(),
-                    contentDescription = displayTitle,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(SurfaceDark),
-                    contentAlignment = Alignment.Center
-                ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(52.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center
+            ) {
+                val imageUrl = historyItem.coverImageModel()
+                if (imageUrl != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                            .data(imageUrl)
+                            .size(120, 180)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = historyItem.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(28.dp),
                         tint = TextMuted
                     )
                 }
+                MediaCardFocusPlayIcon(isFocused = isFocused, iconSize = 28.dp)
             }
 
-            // Gradient overlay
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.8f)
-                            ),
-                            startY = 100f
-                        )
-                    )
-            )
+            Spacer(modifier = Modifier.width(12.dp))
 
-            // Play Button Overlay - 只在聚焦时显示
-            MediaCardFocusPlayIcon(isFocused = isFocused, iconSize = 56.dp)
-
-            // Content
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(16.dp)
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Column {
                     Text(
-                        text = "已看 $watchedTime",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted
+                        text = historyItem.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (remainingTime.isNotEmpty()) {
+                    if (episodeLabel.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = remainingTime,
+                            text = episodeLabel,
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = progressText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Progress bar
-                if (progressPercent > 0) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(1.5.dp))
-                            .background(Color.White.copy(alpha = 0.2f))
-                    ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(1.5.dp))
+                        .background(Color.White.copy(alpha = 0.18f))
+                ) {
+                    if (progressPercent > 0f) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(progressPercent)
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(1.5.dp))
-                                .background(PrimaryYellow)
+                                .background(if (isFocused) PrimaryYellow else Color.White.copy(alpha = 0.85f))
                         )
                     }
                 }
@@ -1222,98 +1296,4 @@ private fun formatDuration(milliseconds: Long): String {
         String.format("%d:%02d", minutes, seconds)
     }
 }
-
-@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
-@Composable
-private fun BottomNavigationBar(
-    selectedTab: Int,
-    onTabSelected: (Int) -> Unit,
-    onExitNavigation: () -> Unit,
-    hasUpdate: Boolean,
-    firstTabFocusRequester: FocusRequester,
-    modifier: Modifier = Modifier
-) {
-    val items = listOf(
-        NavItem("首页", Icons.Default.Home),
-        NavItem("筛选", Icons.Default.FilterList),
-        NavItem("设置", Icons.Default.Settings)
-    )
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 48.dp, vertical = 24.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .clip(RoundedCornerShape(32.dp))
-                .background(Color.White.copy(alpha = 0.6f))
-                .padding(horizontal = 32.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(48.dp)
-        ) {
-            items.forEachIndexed { index, item ->
-                val isSelected = index == selectedTab
-                val isSettingsTab = index == 2
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box {
-                        IconButton(
-                            onClick = { onTabSelected(index) },
-                            colors = IconButtonDefaults.colors(
-                                containerColor = Color.Transparent,
-                                contentColor = if (isSelected) PrimaryYellow else BackgroundDark,
-                                focusedContainerColor = PrimaryYellow,
-                                focusedContentColor = BackgroundDark
-                            ),
-                            modifier = Modifier
-                                .then(
-                                    if (index == 0) Modifier.focusRequester(firstTabFocusRequester)
-                                    else Modifier
-                                )
-                                .onPreviewKeyEvent { keyEvent ->
-                                    if (keyEvent.key == Key.DirectionUp && keyEvent.type == KeyEventType.KeyDown) {
-                                        onExitNavigation()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                        ) {
-                            Icon(
-                                imageVector = item.icon,
-                                contentDescription = item.label,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-
-                        // 红点提示
-                        if (isSettingsTab && hasUpdate) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .align(Alignment.TopEnd)
-                                    .clip(CircleShape)
-                                    .background(Color.Red)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) PrimaryYellow else BackgroundDark
-                    )
-                }
-            }
-        }
-    }
-}
-
-private data class NavItem(
-    val label: String,
-    val icon: ImageVector
-)
 

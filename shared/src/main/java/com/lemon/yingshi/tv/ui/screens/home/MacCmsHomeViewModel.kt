@@ -2,7 +2,9 @@ package com.lemon.yingshi.tv.ui.screens.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.lemon.yingshi.tv.data.cache.CachedPagedFeed
 import com.lemon.yingshi.tv.data.cache.HomeFeedDiskCache
+import com.lemon.yingshi.tv.data.cache.toCachedSnapshot
 import com.lemon.yingshi.tv.data.preferences.HomeFeedPreferences
 import com.lemon.yingshi.tv.data.preferences.MacCmsCategorySortPreferences
 import com.lemon.yingshi.tv.data.preferences.PrivacyPreferences
@@ -10,12 +12,16 @@ import com.lemon.yingshi.tv.data.remote.model.MacCmsVodItem
 import com.lemon.yingshi.tv.data.repository.MacCmsErrorMessages
 import com.lemon.yingshi.tv.data.repository.MacCmsRepository
 import com.lemon.yingshi.tv.domain.model.MacCmsHomeSectionRef
+import com.lemon.yingshi.tv.domain.model.MacCmsNavCategory
 import com.lemon.yingshi.tv.domain.model.MacCmsTaxonomy
+import com.lemon.yingshi.tv.domain.model.MediaType
+import com.lemon.yingshi.tv.domain.model.mapMacCmsTypeName
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +45,26 @@ data class MacCmsHomeSection(
     val isLoaded: Boolean = items.isNotEmpty()
 )
 
+/** 首页发现区胶囊分类 */
+enum class HomeDiscoverTab(val label: String, val mediaType: MediaType?) {
+    RECOMMEND("最新推荐", null),
+    MOVIE("最新电影", MediaType.MOVIE),
+    TV("最新电视", MediaType.TV_SHOW),
+    VARIETY("最新综艺", MediaType.VARIETY),
+    ANIME("最新动漫", MediaType.ANIME),
+    DOCUMENTARY("最新纪录片", MediaType.DOCUMENTARY);
+
+    companion object {
+        val ordered: List<HomeDiscoverTab> = entries.toList()
+
+        /** 推荐无数据时把「最新推荐」挪到发现栏末尾 */
+        fun displayOrdered(recommendEmpty: Boolean): List<HomeDiscoverTab> {
+            if (!recommendEmpty) return ordered
+            return ordered.filter { it != RECOMMEND } + RECOMMEND
+        }
+    }
+}
+
 data class MacCmsHomeUiState(
     val isLoading: Boolean = false,
     val isLoadingSections: Boolean = false,
@@ -48,6 +74,24 @@ data class MacCmsHomeUiState(
     val recommendedTotal: Int = 0,
     /** 推荐区是否处于骨架占位（刷新中尚未出数据） */
     val isRecommendedLoading: Boolean = false,
+    /** 发现区当前胶囊 Tab */
+    val discoverTab: HomeDiscoverTab = HomeDiscoverTab.RECOMMEND,
+    val discoverItems: List<MacCmsVodItem> = emptyList(),
+    val discoverPage: Int = 1,
+    val discoverPageCount: Int = 1,
+    val discoverTotal: Int = 0,
+    val isDiscoverLoading: Boolean = false,
+    val discoverError: String? = null,
+    /** 最新推荐接口已确认无数据：Tab 置灰并移到发现栏末尾 */
+    val isDiscoverRecommendEmpty: Boolean = false,
+    /** 侧栏电影/电视等分类面板（最新排序分页） */
+    val categoryPanelKey: String? = null,
+    val categoryPanelItems: List<MacCmsVodItem> = emptyList(),
+    val categoryPanelPage: Int = 1,
+    val categoryPanelPageCount: Int = 1,
+    val categoryPanelTotal: Int = 0,
+    val isCategoryPanelLoading: Boolean = false,
+    val categoryPanelError: String? = null,
     val error: String? = null
 )
 
@@ -67,6 +111,10 @@ class MacCmsHomeViewModel @Inject constructor(
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
     private var homeLoadGeneration = 0
+    private var discoverLoadGeneration = 0
+    private var discoverJob: Job? = null
+    private var categoryPanelLoadGeneration = 0
+    private var categoryPanelJob: Job? = null
     private val sectionEnrichTokens = ConcurrentHashMap<String, Int>()
     private var cachedTaxonomy: MacCmsTaxonomy? = null
     private var cachedSectionRefs: List<MacCmsHomeSectionRef> = emptyList()
@@ -74,14 +122,15 @@ class MacCmsHomeViewModel @Inject constructor(
     private val loadedSectionKeys = ConcurrentHashMap.newKeySet<String>()
     private val loadingSectionKeys = ConcurrentHashMap.newKeySet<String>()
     private val sectionLoadSemaphore = Semaphore(MAX_CONCURRENT_SECTION_LOADS)
+    /** 进程内发现区分页缓存：tab#page → 内容 */
+    private val discoverMemoryCache = ConcurrentHashMap<String, PagedFeedMemory>()
+    /** 进程内分类面板分页缓存：panelKey#page → 内容 */
+    private val categoryMemoryCache = ConcurrentHashMap<String, PagedFeedMemory>()
 
     init {
         viewModelScope.launch {
-            if (shouldAutoRefresh()) {
-                loadHome(forceRefresh = true)
-            } else {
-                loadHome(forceRefresh = false)
-            }
+            // 始终走同一套：先磁盘秒显，再按需后台刷新
+            loadHome(forceRefresh = shouldAutoRefresh())
         }
         observeHomeConfigChanges()
         observePrivacyConfigChanges()
@@ -113,32 +162,6 @@ class MacCmsHomeViewModel @Inject constructor(
             loadingSectionKeys.clear()
             sectionEnrichTokens.clear()
 
-            val hasCachedData = !forceRefresh && (
-                _uiState.value.sections.any { it.isLoaded } ||
-                    _uiState.value.recommendedItems.isNotEmpty()
-                )
-            _uiState.update {
-                it.copy(
-                    isLoading = !hasCachedData && !forceRefresh,
-                    isLoadingSections = forceRefresh,
-                    isRecommendedLoading = forceRefresh,
-                    error = null
-                )
-            }
-            if (forceRefresh) {
-                macCmsRepository.invalidateRecommendedCache()
-                _uiState.update {
-                    it.copy(
-                        recommendedItems = emptyList(),
-                        recommendedTotal = 0,
-                        sections = emptyList(),
-                        isRecommendedLoading = true,
-                        isLoadingSections = true,
-                        isLoading = false
-                    )
-                }
-            }
-
             val serverUrl = macCmsRepository.getServerUrl()
             if (serverUrl.isBlank()) {
                 _uiState.update {
@@ -152,24 +175,30 @@ class MacCmsHomeViewModel @Inject constructor(
                 return@launch
             }
 
-            if (!forceRefresh) {
-                homeFeedDiskCache.read(serverUrl)?.let { cached ->
-                    if (generation != homeLoadGeneration) return@launch
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isConfigured = true,
-                            recommendedItems = homeFeedDiskCache.toRecommendedItems(cached.recommended),
-                            recommendedTotal = cached.recommended.size,
-                            isRecommendedLoading = false,
-                            sections = cached.sections.map { section ->
-                                homeFeedDiskCache.toHomeSection(section)
-                            },
-                            error = null
-                        )
-                    }
-                    schedulePosterEnrich(generation)
-                }
+            // 强制刷新也先读磁盘秒显，不清空已有内容
+            val diskFeed = withContext(Dispatchers.IO) { homeFeedDiskCache.read(serverUrl) }
+            if (generation != homeLoadGeneration) return@launch
+            if (diskFeed != null) {
+                applyDiskHomeFeed(diskFeed, softLoading = forceRefresh)
+                schedulePosterEnrich(generation)
+            }
+
+            val hasVisibleContent = _uiState.value.sections.any { it.isLoaded && it.items.isNotEmpty() } ||
+                _uiState.value.recommendedItems.isNotEmpty() ||
+                _uiState.value.discoverItems.isNotEmpty()
+            _uiState.update {
+                it.copy(
+                    isLoading = !hasVisibleContent,
+                    isLoadingSections = forceRefresh || !hasVisibleContent,
+                    isRecommendedLoading = forceRefresh && it.recommendedItems.isEmpty(),
+                    isDiscoverLoading = forceRefresh || it.discoverItems.isEmpty(),
+                    error = null,
+                    isConfigured = true
+                )
+            }
+
+            if (forceRefresh) {
+                macCmsRepository.invalidateRecommendedCache()
             }
 
             try {
@@ -203,23 +232,18 @@ class MacCmsHomeViewModel @Inject constructor(
                 val placeholders = sectionRefs.mapIndexed { index, ref ->
                     placeholderSection(
                         ref = ref,
-                        loading = forceRefresh || index < HOME_INITIAL_LOAD_SECTIONS
+                        loading = index < HOME_INITIAL_LOAD_SECTIONS
                     )
                 }
                 _uiState.update { state ->
-                    val mergedSections = if (forceRefresh) {
-                        placeholders
-                    } else {
-                        mergePlaceholders(state.sections, placeholders)
-                    }
+                    // 无论是否强制刷新，都保留已有栏目内容，后台替换
+                    val mergedSections = mergePlaceholders(state.sections, placeholders)
                     state.copy(
                         isLoading = false,
                         isConfigured = true,
                         isLoadingSections = sectionRefs.isNotEmpty(),
-                        isRecommendedLoading = forceRefresh || state.recommendedItems.isEmpty(),
+                        isRecommendedLoading = state.recommendedItems.isEmpty(),
                         sections = mergedSections,
-                        recommendedItems = if (forceRefresh) emptyList() else state.recommendedItems,
-                        recommendedTotal = if (forceRefresh) 0 else state.recommendedTotal,
                         error = sectionConfigError
                     )
                 }
@@ -245,46 +269,23 @@ class MacCmsHomeViewModel @Inject constructor(
                     }
                 }
 
-                launch {
-                    try {
-                        val preview = withContext(Dispatchers.IO) {
-                            macCmsRepository.fetchRecommendedVods(
-                                level = RECOMMENDED_LEVEL,
-                                homePreviewLimit = HOME_RECOMMENDED_HOME_ITEMS,
-                                fullScan = false
-                            )
-                        }
-                        if (generation != homeLoadGeneration) return@launch
-                        if (preview.items.isNotEmpty()) {
-                            _uiState.update { state ->
-                                state.copy(
-                                    recommendedItems = preview.items,
-                                    recommendedTotal = preview.total,
-                                    isRecommendedLoading = false,
-                                    error = clearErrorIfHasContent(state, sectionConfigError)
-                                )
-                            }
-                            if (sectionNeedsPosterEnrich(preview.items)) {
-                                val enriched = withContext(Dispatchers.IO) {
-                                    macCmsRepository.enrichVodItemsForDisplay(preview.items)
-                                }
-                                if (generation != homeLoadGeneration) return@launch
-                                _uiState.update { state ->
-                                    state.copy(
-                                        recommendedItems = enriched.take(HOME_RECOMMENDED_HOME_ITEMS),
-                                        isRecommendedLoading = false
-                                    )
-                                }
-                            }
-                        } else {
-                            _uiState.update { it.copy(isRecommendedLoading = false) }
-                        }
-                    } catch (_: Exception) {
-                        if (generation == homeLoadGeneration) {
-                            _uiState.update { it.copy(isRecommendedLoading = false) }
-                        }
-                    }
+                // 每次进首页都重探「推荐等级 8」：有数据则 Tab 回最前并可点；无数据仍置灰挪末尾
+                val recommendRecovered = refreshDiscoverRecommendAvailability()
+                if (generation != homeLoadGeneration) return@launch
+                val discoverTab = when {
+                    recommendRecovered -> HomeDiscoverTab.RECOMMEND
+                    _uiState.value.isDiscoverRecommendEmpty &&
+                        _uiState.value.discoverTab == HomeDiscoverTab.RECOMMEND -> HomeDiscoverTab.MOVIE
+                    else -> _uiState.value.discoverTab
                 }
+                if (discoverTab != _uiState.value.discoverTab) {
+                    _uiState.update { it.copy(discoverTab = discoverTab) }
+                }
+                loadDiscoverPage(
+                    page = if (forceRefresh || recommendRecovered) 1
+                    else _uiState.value.discoverPage.coerceAtLeast(1),
+                    tab = discoverTab
+                )
 
                 if (sectionRefs.isEmpty()) {
                     finishRefresh(generation)
@@ -313,16 +314,93 @@ class MacCmsHomeViewModel @Inject constructor(
                     finishRefresh(generation)
                     return@launch
                 }
-                _uiState.update {
-                    MacCmsHomeUiState(
-                        isLoading = false,
-                        isConfigured = true,
-                        isRecommendedLoading = false,
-                        error = MacCmsErrorMessages.fromThrowable(e, "加载首页失败")
-                    )
+                // 有缓存内容时保留展示，只挂错误文案
+                _uiState.update { state ->
+                    val keep = state.recommendedItems.isNotEmpty() ||
+                        state.discoverItems.isNotEmpty() ||
+                        state.sections.any { it.isLoaded && it.items.isNotEmpty() }
+                    if (keep) {
+                        state.copy(
+                            isLoading = false,
+                            isConfigured = true,
+                            isRecommendedLoading = false,
+                            isDiscoverLoading = false,
+                            isLoadingSections = false,
+                            error = MacCmsErrorMessages.fromThrowable(e, "加载首页失败")
+                        )
+                    } else {
+                        MacCmsHomeUiState(
+                            isLoading = false,
+                            isConfigured = true,
+                            isRecommendedLoading = false,
+                            error = MacCmsErrorMessages.fromThrowable(e, "加载首页失败")
+                        )
+                    }
                 }
                 finishRefresh(generation)
             }
+        }
+    }
+
+    private fun applyDiskHomeFeed(
+        cached: com.lemon.yingshi.tv.data.cache.CachedHomeFeed,
+        softLoading: Boolean
+    ) {
+        val recommended = homeFeedDiskCache.toRecommendedItems(cached.recommended)
+        val sections = cached.sections.map { homeFeedDiskCache.toHomeSection(it) }
+        val discoverTab = _uiState.value.discoverTab
+        val discoverCached = homeFeedDiskCache.findDiscoverPage(
+            cached = cached,
+            tabKey = discoverTab.name,
+            page = 1
+        )
+        if (discoverCached != null) {
+            rememberDiscoverPage(
+                tab = discoverTab,
+                page = discoverCached.page,
+                items = homeFeedDiskCache.toVodItems(discoverCached),
+                total = discoverCached.total,
+                pageCount = discoverCached.pageCount
+            )
+        }
+        cached.discoverPages.forEach { page ->
+            val tab = runCatching { HomeDiscoverTab.valueOf(page.key) }.getOrNull() ?: return@forEach
+            rememberDiscoverPage(
+                tab = tab,
+                page = page.page,
+                items = homeFeedDiskCache.toVodItems(page),
+                total = page.total,
+                pageCount = page.pageCount
+            )
+        }
+        cached.categoryPages.forEach { page ->
+            rememberCategoryPage(
+                panelKey = page.key,
+                page = page.page,
+                items = homeFeedDiskCache.toVodItems(page),
+                total = page.total,
+                pageCount = page.pageCount
+            )
+        }
+        _uiState.update { state ->
+            val discoverItems = discoverCached?.let { homeFeedDiskCache.toVodItems(it) }
+                ?: state.discoverItems
+            state.copy(
+                isLoading = false,
+                isConfigured = true,
+                recommendedItems = recommended.ifEmpty { state.recommendedItems },
+                recommendedTotal = if (recommended.isNotEmpty()) recommended.size else state.recommendedTotal,
+                isRecommendedLoading = softLoading && recommended.isEmpty(),
+                sections = if (sections.isNotEmpty()) sections else state.sections,
+                discoverTab = discoverTab,
+                discoverItems = discoverItems.ifEmpty { state.discoverItems },
+                discoverPage = discoverCached?.page ?: state.discoverPage,
+                discoverPageCount = discoverCached?.pageCount ?: state.discoverPageCount,
+                discoverTotal = discoverCached?.total ?: state.discoverTotal,
+                isDiscoverLoading = softLoading && discoverItems.isEmpty(),
+                discoverError = null,
+                error = null
+            )
         }
     }
 
@@ -489,22 +567,129 @@ class MacCmsHomeViewModel @Inject constructor(
     ): String? =
         when {
             state.sections.any { it.isLoaded && it.items.isNotEmpty() } ||
-                state.recommendedItems.isNotEmpty() -> null
+                state.recommendedItems.isNotEmpty() ||
+                state.discoverItems.isNotEmpty() -> null
             state.error != null -> state.error
             else -> sectionConfigError
         }
 
-    private fun persistHomeCache() {
+    private fun persistHomeCache(
+        discoverPage: CachedPagedFeed? = null,
+        categoryPage: CachedPagedFeed? = null
+    ) {
         val state = _uiState.value
         viewModelScope.launch(Dispatchers.IO) {
             val serverUrl = macCmsRepository.getServerUrl()
             if (serverUrl.isBlank()) return@launch
+            val discoverPayload = buildList {
+                discoverPage?.let { add(it) }
+                if (state.discoverItems.isNotEmpty()) {
+                    add(
+                        CachedPagedFeed(
+                            key = state.discoverTab.name,
+                            page = state.discoverPage,
+                            pageCount = state.discoverPageCount,
+                            total = state.discoverTotal,
+                            items = state.discoverItems.map { it.toCachedSnapshot() }
+                        )
+                    )
+                }
+            }
+            val categoryPayload = buildList {
+                categoryPage?.let { add(it) }
+                val panelKey = state.categoryPanelKey
+                if (!panelKey.isNullOrBlank() && state.categoryPanelItems.isNotEmpty()) {
+                    add(
+                        CachedPagedFeed(
+                            key = panelKey,
+                            page = state.categoryPanelPage,
+                            pageCount = state.categoryPanelPageCount,
+                            total = state.categoryPanelTotal,
+                            items = state.categoryPanelItems.map { it.toCachedSnapshot() }
+                        )
+                    )
+                }
+            }
             homeFeedDiskCache.write(
                 serverUrl = serverUrl,
                 recommended = state.recommendedItems,
-                sections = state.sections
+                sections = state.sections,
+                discoverPages = discoverPayload,
+                categoryPages = categoryPayload
             )
         }
+    }
+
+    private data class PagedFeedMemory(
+        val items: List<MacCmsVodItem>,
+        val total: Int,
+        val pageCount: Int
+    )
+
+    private fun discoverCacheKey(tab: HomeDiscoverTab, page: Int): String =
+        "${tab.name}#$page"
+
+    private fun categoryCacheKey(panelKey: String, page: Int): String =
+        "$panelKey#$page"
+
+    private fun rememberDiscoverPage(
+        tab: HomeDiscoverTab,
+        page: Int,
+        items: List<MacCmsVodItem>,
+        total: Int,
+        pageCount: Int
+    ) {
+        if (items.isEmpty()) return
+        discoverMemoryCache[discoverCacheKey(tab, page)] =
+            PagedFeedMemory(items = items, total = total, pageCount = pageCount)
+    }
+
+    private fun rememberCategoryPage(
+        panelKey: String,
+        page: Int,
+        items: List<MacCmsVodItem>,
+        total: Int,
+        pageCount: Int
+    ) {
+        if (items.isEmpty()) return
+        categoryMemoryCache[categoryCacheKey(panelKey, page)] =
+            PagedFeedMemory(items = items, total = total, pageCount = pageCount)
+    }
+
+    private suspend fun hydrateDiscoverFromCache(
+        tab: HomeDiscoverTab,
+        page: Int
+    ): PagedFeedMemory? {
+        discoverMemoryCache[discoverCacheKey(tab, page)]?.let { return it }
+        val serverUrl = macCmsRepository.getServerUrl()
+        if (serverUrl.isBlank()) return null
+        val disk = withContext(Dispatchers.IO) { homeFeedDiskCache.read(serverUrl) } ?: return null
+        val pageFeed = homeFeedDiskCache.findDiscoverPage(disk, tab.name, page) ?: return null
+        val memory = PagedFeedMemory(
+            items = homeFeedDiskCache.toVodItems(pageFeed),
+            total = pageFeed.total,
+            pageCount = pageFeed.pageCount
+        )
+        rememberDiscoverPage(tab, page, memory.items, memory.total, memory.pageCount)
+        return memory
+    }
+
+    private suspend fun hydrateCategoryFromCache(
+        panelKey: String,
+        page: Int
+    ): PagedFeedMemory? {
+        categoryMemoryCache[categoryCacheKey(panelKey, page)]?.let { return it }
+        val serverUrl = macCmsRepository.getServerUrl()
+        if (serverUrl.isBlank()) return null
+        val disk = withContext(Dispatchers.IO) { homeFeedDiskCache.read(serverUrl) } ?: return null
+        val pageFeed = homeFeedDiskCache.findCategoryPage(disk, panelKey, page) ?: return null
+        val memory = PagedFeedMemory(
+            items = homeFeedDiskCache.toVodItems(pageFeed),
+            total = pageFeed.total,
+            pageCount = pageFeed.pageCount
+        )
+        rememberCategoryPage(panelKey, page, memory.items, memory.total, memory.pageCount)
+        return memory
     }
 
     private fun finishRefresh(generation: Int) {
@@ -528,6 +713,7 @@ class MacCmsHomeViewModel @Inject constructor(
     private fun markRefreshSuccessIfHasContent() {
         val state = _uiState.value
         val hasContent = state.recommendedItems.isNotEmpty() ||
+            state.discoverItems.isNotEmpty() ||
             state.sections.any { it.isLoaded && it.items.isNotEmpty() }
         if (!hasContent) return
         viewModelScope.launch {
@@ -554,7 +740,11 @@ class MacCmsHomeViewModel @Inject constructor(
         viewModelScope.launch {
             categorySortPreferences.homeConfigChanges
                 .drop(1)
-                .collect { loadHome(forceRefresh = true) }
+                .collect {
+                    discoverMemoryCache.clear()
+                    categoryMemoryCache.clear()
+                    loadHome(forceRefresh = true)
+                }
         }
     }
 
@@ -562,7 +752,11 @@ class MacCmsHomeViewModel @Inject constructor(
         viewModelScope.launch {
             privacyPreferences.privacyConfigChanges
                 .drop(1)
-                .collect { loadHome(forceRefresh = true) }
+                .collect {
+                    discoverMemoryCache.clear()
+                    categoryMemoryCache.clear()
+                    loadHome(forceRefresh = true)
+                }
         }
     }
 
@@ -570,7 +764,56 @@ class MacCmsHomeViewModel @Inject constructor(
         viewModelScope.launch {
             macCmsRepository.serverUrl
                 .drop(1)
-                .collect { loadHome(forceRefresh = true) }
+                .collect {
+                    discoverMemoryCache.clear()
+                    categoryMemoryCache.clear()
+                    // 换源后先清推荐空态，等 loadHome 重新探测 vod_level=8
+                    _uiState.update {
+                        it.copy(
+                            isDiscoverRecommendEmpty = false,
+                            discoverTab = HomeDiscoverTab.RECOMMEND
+                        )
+                    }
+                    loadHome(forceRefresh = true)
+                }
+        }
+    }
+
+    /**
+     * 探测当前源是否有「推荐等级 [HOME_RECOMMEND_LEVEL]」影片。
+     * @return true = 从无数据恢复为有数据（应把发现区切回最新推荐）
+     */
+    private suspend fun refreshDiscoverRecommendAvailability(): Boolean {
+        val wasEmpty = _uiState.value.isDiscoverRecommendEmpty
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                fetchDiscover(tab = HomeDiscoverTab.RECOMMEND, page = 1)
+            }
+            val empty = result.items.isEmpty()
+            if (!empty) {
+                rememberDiscoverPage(
+                    tab = HomeDiscoverTab.RECOMMEND,
+                    page = 1,
+                    items = result.items,
+                    total = result.total,
+                    pageCount = result.pageCount.coerceAtLeast(1)
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    isDiscoverRecommendEmpty = empty,
+                    recommendedItems = if (!empty) {
+                        result.items.take(HOME_RECOMMENDED_HOME_ITEMS)
+                    } else {
+                        emptyList()
+                    },
+                    recommendedTotal = if (!empty) result.total else 0,
+                    isRecommendedLoading = false
+                )
+            }
+            wasEmpty && !empty
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -720,8 +963,370 @@ class MacCmsHomeViewModel @Inject constructor(
         macCmsRepository.putCachedVodSnapshot(vod)
     }
 
+    /** 切换发现区胶囊分类，从第 1 页加载（保留旧列表避免整屏跳动） */
+    fun selectDiscoverTab(tab: HomeDiscoverTab) {
+        val state = _uiState.value
+        // 推荐无数据时禁止切到该 Tab（由 UI 灰显 + Toast 提示）
+        if (tab == HomeDiscoverTab.RECOMMEND && state.isDiscoverRecommendEmpty) return
+        if (state.discoverTab == tab &&
+            state.discoverItems.isNotEmpty() &&
+            !state.isDiscoverLoading
+        ) {
+            return
+        }
+        if (state.discoverTab == tab && state.isDiscoverLoading) return
+        _uiState.update {
+            it.copy(
+                discoverTab = tab,
+                discoverPage = 1,
+                discoverError = null,
+                isDiscoverLoading = true
+            )
+        }
+        loadDiscoverPage(page = 1, tab = tab, keepCurrentItems = true)
+    }
+
+    /** 发现区分页翻页：有缓存先秒显，再后台刷新覆盖 */
+    fun loadDiscoverPage(
+        page: Int,
+        tab: HomeDiscoverTab = _uiState.value.discoverTab,
+        keepCurrentItems: Boolean = true
+    ) {
+        val targetPage = page.coerceAtLeast(1)
+        discoverJob?.cancel()
+        val generation = ++discoverLoadGeneration
+        discoverJob = viewModelScope.launch {
+            val cached = hydrateDiscoverFromCache(tab, targetPage)
+            if (generation != discoverLoadGeneration) return@launch
+            if (cached != null && cached.items.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        discoverTab = tab,
+                        discoverItems = cached.items,
+                        discoverPage = targetPage,
+                        discoverPageCount = cached.pageCount.coerceAtLeast(1),
+                        discoverTotal = cached.total,
+                        isDiscoverLoading = true,
+                        discoverError = null,
+                        recommendedItems = if (tab == HomeDiscoverTab.RECOMMEND) {
+                            cached.items.take(HOME_RECOMMENDED_HOME_ITEMS)
+                        } else {
+                            it.recommendedItems
+                        },
+                        recommendedTotal = if (tab == HomeDiscoverTab.RECOMMEND) {
+                            cached.total
+                        } else {
+                            it.recommendedTotal
+                        },
+                        isRecommendedLoading = false
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        discoverTab = tab,
+                        discoverPage = targetPage,
+                        isDiscoverLoading = true,
+                        discoverError = null,
+                        discoverItems = if (keepCurrentItems) it.discoverItems else emptyList()
+                    )
+                }
+            }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    fetchDiscover(tab = tab, page = targetPage)
+                }
+                if (generation != discoverLoadGeneration) return@launch
+                // 分类页（最新电影等）最多 10 页；推荐页按真实目录
+                val cappedPageCount = if (tab == HomeDiscoverTab.RECOMMEND) {
+                    result.pageCount.coerceAtLeast(1)
+                } else {
+                    result.pageCount.coerceIn(1, HOME_DISCOVER_MAX_PAGES)
+                }
+                val cappedTotal = if (tab == HomeDiscoverTab.RECOMMEND) {
+                    result.total
+                } else {
+                    result.total.coerceAtMost(HOME_DISCOVER_PAGE_SIZE * HOME_DISCOVER_MAX_PAGES)
+                }
+                val pageNum = result.page.coerceIn(1, cappedPageCount)
+                rememberDiscoverPage(
+                    tab = tab,
+                    page = pageNum,
+                    items = result.items,
+                    total = cappedTotal,
+                    pageCount = cappedPageCount
+                )
+                val recommendEmpty = if (tab == HomeDiscoverTab.RECOMMEND) {
+                    result.items.isEmpty()
+                } else {
+                    _uiState.value.isDiscoverRecommendEmpty
+                }
+                val shouldFallbackFromRecommend =
+                    tab == HomeDiscoverTab.RECOMMEND &&
+                        recommendEmpty &&
+                        _uiState.value.discoverTab == HomeDiscoverTab.RECOMMEND
+                _uiState.update {
+                    it.copy(
+                        discoverItems = if (shouldFallbackFromRecommend) emptyList() else result.items,
+                        discoverPage = pageNum,
+                        discoverPageCount = cappedPageCount,
+                        discoverTotal = cappedTotal,
+                        isDiscoverLoading = shouldFallbackFromRecommend,
+                        discoverError = if (result.items.isEmpty()) result.error else null,
+                        isDiscoverRecommendEmpty = if (tab == HomeDiscoverTab.RECOMMEND) {
+                            recommendEmpty
+                        } else {
+                            it.isDiscoverRecommendEmpty
+                        },
+                        recommendedItems = if (tab == HomeDiscoverTab.RECOMMEND) {
+                            result.items.take(HOME_RECOMMENDED_HOME_ITEMS)
+                        } else {
+                            it.recommendedItems
+                        },
+                        recommendedTotal = if (tab == HomeDiscoverTab.RECOMMEND) {
+                            result.total
+                        } else {
+                            it.recommendedTotal
+                        },
+                        isRecommendedLoading = false,
+                        discoverTab = if (shouldFallbackFromRecommend) {
+                            HomeDiscoverTab.MOVIE
+                        } else {
+                            it.discoverTab
+                        }
+                    )
+                }
+                if (shouldFallbackFromRecommend) {
+                    // 推荐为空：自动落到「最新电影」，并把推荐 Tab 置灰挪到末尾
+                    loadDiscoverPage(page = 1, tab = HomeDiscoverTab.MOVIE, keepCurrentItems = false)
+                    return@launch
+                }
+                if (result.items.isNotEmpty()) {
+                    persistHomeCache(
+                        discoverPage = CachedPagedFeed(
+                            key = tab.name,
+                            page = pageNum,
+                            pageCount = cappedPageCount,
+                            total = cappedTotal,
+                            items = result.items.map { it.toCachedSnapshot() }
+                        )
+                    )
+                    markRefreshSuccessIfHasContent()
+                }
+            } catch (e: Exception) {
+                if (generation != discoverLoadGeneration) return@launch
+                _uiState.update {
+                    it.copy(
+                        isDiscoverLoading = false,
+                        discoverError = if (it.discoverItems.isEmpty()) {
+                            MacCmsErrorMessages.fromThrowable(e, "加载发现内容失败")
+                        } else {
+                            null
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchDiscover(
+        tab: HomeDiscoverTab,
+        page: Int
+    ): com.lemon.yingshi.tv.data.repository.MacCmsCategoryFetchResult {
+        val safePage = if (tab == HomeDiscoverTab.RECOMMEND) {
+            page.coerceAtLeast(1)
+        } else {
+            page.coerceIn(1, HOME_DISCOVER_MAX_PAGES)
+        }
+        if (tab == HomeDiscoverTab.RECOMMEND) {
+            return macCmsRepository.fetchHomeDiscoverRecommend(
+                level = HOME_RECOMMEND_LEVEL,
+                page = safePage,
+                pageSize = HOME_DISCOVER_PAGE_SIZE
+            )
+        }
+        val taxonomy = cachedTaxonomy ?: macCmsRepository.fetchTaxonomy().also {
+            cachedTaxonomy = it
+        }
+        val category = resolveDiscoverCategory(tab, taxonomy)
+            ?: return com.lemon.yingshi.tv.data.repository.MacCmsCategoryFetchResult(
+                items = emptyList(),
+                total = 0,
+                page = safePage,
+                pageCount = 1,
+                error = "未找到「${tab.label}」分类"
+            )
+        // 最新电影/电视等：按时间最新排序，每页 21（7×3），最多 10 页
+        val result = macCmsRepository.fetchHomeDiscoverCategory(
+            category = category,
+            taxonomy = taxonomy,
+            page = safePage,
+            pageSize = HOME_DISCOVER_PAGE_SIZE
+        )
+        val cappedCount = result.pageCount.coerceIn(1, HOME_DISCOVER_MAX_PAGES)
+        return result.copy(
+            page = result.page.coerceIn(1, cappedCount),
+            pageCount = cappedCount,
+            total = result.total.coerceAtMost(HOME_DISCOVER_PAGE_SIZE * HOME_DISCOVER_MAX_PAGES)
+        )
+    }
+
+    private fun resolveDiscoverCategory(
+        tab: HomeDiscoverTab,
+        taxonomy: MacCmsTaxonomy
+    ): MacCmsNavCategory? {
+        val media = tab.mediaType ?: return null
+        return taxonomy.topCategories.firstOrNull { mapMacCmsTypeName(it.label) == media }
+    }
+
+    /** 侧栏电影/电视等：按最新排序分页加载 */
+    fun selectCategoryPanel(item: HomeSidebarItem) {
+        if (!item.isCategory) return
+        val state = _uiState.value
+        if (state.categoryPanelKey == item.key &&
+            state.categoryPanelItems.isNotEmpty() &&
+            !state.isCategoryPanelLoading
+        ) {
+            return
+        }
+        if (state.categoryPanelKey == item.key && state.isCategoryPanelLoading) return
+        _uiState.update {
+            it.copy(
+                categoryPanelKey = item.key,
+                categoryPanelPage = 1,
+                categoryPanelError = null,
+                isCategoryPanelLoading = true
+            )
+        }
+        loadCategoryPanelPage(page = 1, item = item, keepCurrentItems = true)
+    }
+
+    fun loadCategoryPanelPage(
+        page: Int,
+        item: HomeSidebarItem? = null,
+        keepCurrentItems: Boolean = true
+    ) {
+        val targetItem = item
+            ?: HomeSidebarItem.ordered.firstOrNull { it.key == _uiState.value.categoryPanelKey }
+            ?: return
+        if (!targetItem.isCategory) return
+        val targetPage = page.coerceAtLeast(1)
+        categoryPanelJob?.cancel()
+        val generation = ++categoryPanelLoadGeneration
+        categoryPanelJob = viewModelScope.launch {
+            val samePanel = _uiState.value.categoryPanelKey == targetItem.key
+            val cached = hydrateCategoryFromCache(targetItem.key, targetPage)
+            if (generation != categoryPanelLoadGeneration) return@launch
+            if (cached != null && cached.items.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        categoryPanelKey = targetItem.key,
+                        categoryPanelItems = cached.items,
+                        categoryPanelPage = targetPage,
+                        categoryPanelPageCount = cached.pageCount.coerceAtLeast(1),
+                        categoryPanelTotal = cached.total,
+                        isCategoryPanelLoading = true,
+                        categoryPanelError = null
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        categoryPanelKey = targetItem.key,
+                        categoryPanelPage = targetPage,
+                        isCategoryPanelLoading = true,
+                        categoryPanelError = null,
+                        categoryPanelItems = if (keepCurrentItems && samePanel) {
+                            it.categoryPanelItems
+                        } else {
+                            emptyList()
+                        }
+                    )
+                }
+            }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    fetchCategoryPanel(targetItem, targetPage)
+                }
+                if (generation != categoryPanelLoadGeneration) return@launch
+                val pageCount = result.pageCount.coerceAtLeast(1)
+                val pageNum = result.page.coerceIn(1, pageCount)
+                rememberCategoryPage(
+                    panelKey = targetItem.key,
+                    page = pageNum,
+                    items = result.items,
+                    total = result.total,
+                    pageCount = pageCount
+                )
+                _uiState.update {
+                    it.copy(
+                        categoryPanelItems = result.items,
+                        categoryPanelPage = pageNum,
+                        categoryPanelPageCount = pageCount,
+                        categoryPanelTotal = result.total,
+                        isCategoryPanelLoading = false,
+                        categoryPanelError = if (result.items.isEmpty()) result.error else null
+                    )
+                }
+                if (result.items.isNotEmpty()) {
+                    persistHomeCache(
+                        categoryPage = CachedPagedFeed(
+                            key = targetItem.key,
+                            page = pageNum,
+                            pageCount = pageCount,
+                            total = result.total,
+                            items = result.items.map { it.toCachedSnapshot() }
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                if (generation != categoryPanelLoadGeneration) return@launch
+                _uiState.update {
+                    it.copy(
+                        isCategoryPanelLoading = false,
+                        categoryPanelError = if (it.categoryPanelItems.isEmpty()) {
+                            MacCmsErrorMessages.fromThrowable(e, "加载分类内容失败")
+                        } else {
+                            null
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchCategoryPanel(
+        item: HomeSidebarItem,
+        page: Int
+    ): com.lemon.yingshi.tv.data.repository.MacCmsCategoryFetchResult {
+        val taxonomy = cachedTaxonomy ?: macCmsRepository.fetchTaxonomy().also {
+            cachedTaxonomy = it
+        }
+        val media = item.mediaType
+            ?: return com.lemon.yingshi.tv.data.repository.MacCmsCategoryFetchResult(
+                items = emptyList(),
+                total = 0,
+                page = page,
+                pageCount = 1,
+                error = "无效分类"
+            )
+        val category = taxonomy.topCategories.firstOrNull { mapMacCmsTypeName(it.label) == media }
+            ?: return com.lemon.yingshi.tv.data.repository.MacCmsCategoryFetchResult(
+                items = emptyList(),
+                total = 0,
+                page = page,
+                pageCount = 1,
+                error = "未找到「${item.label}」分类"
+            )
+        return macCmsRepository.fetchHomeDiscoverCategory(
+            category = category,
+            taxonomy = taxonomy,
+            page = page.coerceAtLeast(1),
+            pageSize = HOME_CATEGORY_PAGE_SIZE
+        )
+    }
+
     companion object {
-        private const val RECOMMENDED_LEVEL = 9
         private const val MAX_CONCURRENT_SECTION_LOADS = 2
     }
 }
