@@ -42,7 +42,7 @@ final class PlayerChrome {
     final FrameLayout firstPlayGestureHintSlot;
 
     final FrameLayout loadingIndicatorSlot;
-    final BrandLogoLoaderView brandLoader;
+    final PlaybackSpinnerView brandLoader;
     final TextView hudProgressView;
     final View hudDivider;
     final Button backBtn;
@@ -723,7 +723,7 @@ final class PlayerChrome {
         UiCompat.setElevation(loadingPill, a.dp(12));
         loadingIndicatorSlot = new FrameLayout(a);
         loadingIndicatorSlot.setTag("player-loading-indicator-slot");
-        brandLoader = new BrandLogoLoaderView(a);
+        brandLoader = new PlaybackSpinnerView(a);
         brandLoader.setReducedMotion(a.reduced);
         brandLoader.setActive(true);
         loadingIndicatorSlot.addView(
@@ -1496,18 +1496,27 @@ final class PlayerChrome {
                     a.activeEpisode != null && a.activeEpisode.name != null
                             ? a.activeEpisode.name
                             : "";
+            // Top-left start-spec pills (1080P / HDR …) stay off unless user re-enables.
             boolean specEnabled = PlayerHudPrefs.isStartSpecHudEnabled(a);
-            startSpecBanner.scheduleIfReady(
-                    trackBadges,
-                    width,
-                    height,
-                    lineName,
-                    epName,
-                    specEnabled,
-                    isLiveStream,
-                    a.miniMode,
-                    a.controlsVisible);
-            renderMobileInlineSpecBadges(startSpecBanner.getLatestBadges());
+            if (specEnabled) {
+                startSpecBanner.scheduleIfReady(
+                        trackBadges,
+                        width,
+                        height,
+                        lineName,
+                        epName,
+                        true,
+                        isLiveStream,
+                        a.miniMode,
+                        a.controlsVisible);
+                renderMobileInlineSpecBadges(startSpecBanner.getLatestBadges());
+            } else {
+                startSpecBanner.resetEpisode();
+                if (mobileSpecBadgeRow != null) {
+                    mobileSpecBadgeRow.removeAllViews();
+                    mobileSpecBadgeRow.setVisibility(View.GONE);
+                }
+            }
         }
     }
 

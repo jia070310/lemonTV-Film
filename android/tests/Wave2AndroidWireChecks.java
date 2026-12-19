@@ -807,11 +807,11 @@ public final class Wave2AndroidWireChecks {
                 sourceController.contains("controls.loadLocalDanmakuText(text)"),
                 "sourceController.delegatesLocalDanmakuThroughControls");
 
-        // PlayerChrome & PlaybackLoading wiring: BrandLogoLoaderView, NO Aurora.
+        // PlayerChrome & PlaybackLoading wiring: PlaybackSpinnerView, NO Aurora.
         String playerChrome = readUtf8(src.resolve("PlayerChrome.java"));
         check(
-                playerChrome.contains("new BrandLogoLoaderView("),
-                "playerChrome.mountsBrandLogoLoader");
+                playerChrome.contains("new PlaybackSpinnerView("),
+                "playerChrome.mountsPlaybackSpinner");
         check(
                 playerChrome.contains("brandLoader.setActive(showSpinner)"),
                 "playerChrome.syncsBrandLoaderActive");
@@ -822,8 +822,8 @@ public final class Wave2AndroidWireChecks {
 
         String playbackLoading = readUtf8(src.resolve("PlaybackLoading.java"));
         check(
-                playbackLoading.contains("new BrandLogoLoaderView("),
-                "playbackLoading.mountsBrandLogoLoader");
+                playbackLoading.contains("new PlaybackSpinnerView("),
+                "playbackLoading.mountsPlaybackSpinner");
 
         // Settings entries in both TV/Legacy SettingsScreen and MobileIosSettings.
         String settingsScreen = readUtf8(src.resolve("SettingsScreen.java"));

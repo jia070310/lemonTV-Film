@@ -22,7 +22,7 @@ final class PlaybackLoading extends FrameLayout {
         bg.setStroke(Math.max(1, a.dp(1)), 0x38ffffff);
         pill.setBackground(bg);
         UiCompat.setElevation(pill, a.dp(12));
-        BrandLogoLoaderView loader = new BrandLogoLoaderView(a);
+        PlaybackSpinnerView loader = new PlaybackSpinnerView(a);
         loader.setReducedMotion(a.reduced);
         loader.setActive(true);
         pill.addView(loader, new LinearLayout.LayoutParams(a.dp(28), a.dp(28)));

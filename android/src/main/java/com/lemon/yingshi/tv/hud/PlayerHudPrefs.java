@@ -102,7 +102,8 @@ public final class PlayerHudPrefs {
 
     public static boolean isStartSpecHudEnabled(Context context) {
         SharedPreferences sp = open(context);
-        return sp == null || sp.getBoolean(KEY_START_SPEC_HUD, true);
+        // Default off: top-left 1080P / HDR start-spec pills clutter the player.
+        return sp != null && sp.getBoolean(KEY_START_SPEC_HUD, false);
     }
 
     public static void setStartSpecHudEnabled(Context context, boolean enabled) {
