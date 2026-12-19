@@ -416,17 +416,13 @@ final class MobileIosSettings {
                                     COLOR_BLUE,
                                     "立即刷新清单",
                                     MacCmsCatalog.summary(a),
-                                    () -> {
-                                        if (MacCmsCatalog.catalogUrl(a.prefs).isEmpty()) {
-                                            a.toast("请先订阅资源清单");
-                                            MacCmsSettings.showCatalogDialog(a);
-                                            return;
-                                        }
-                                        MacCmsCatalog.fetchAndApplyAsync(
-                                                a, true, true, () -> {
-                                                    if (!a.isFinishing()) a.refresh();
-                                                });
-                                    });
+                                    () ->
+                                            MacCmsSettings.runRefreshWithProgress(
+                                                    a,
+                                                    () -> {
+                                                        if (!a.isFinishing())
+                                                            ctl.rerenderInPlace();
+                                                    }));
 
                             java.util.List<MacCmsBridge.ServerEntry> servers =
                                     MacCmsBridge.loadServerEntries(a.prefs);
@@ -442,17 +438,23 @@ final class MobileIosSettings {
                             } else {
                                 for (int i = 0; i < servers.size(); i++) {
                                     final MacCmsBridge.ServerEntry entry = servers.get(i);
+                                    boolean offline = entry.isOffline();
+                                    boolean online = entry.isOnline();
                                     String detail =
-                                            (entry.isOnline()
+                                            (online
                                                             ? "在线"
-                                                            : (entry.isOffline() ? "断开" : "来自清单"))
+                                                            : (offline ? "不可用" : "来自清单"))
                                                     + " · "
                                                     + entry.url;
+                                    int tint =
+                                            online
+                                                    ? COLOR_GREEN
+                                                    : (offline ? COLOR_CORAL : COLOR_BLUE);
                                     addActionCapsule(
                                             a,
                                             body,
                                             ICON_DISPLAY,
-                                            COLOR_BLUE,
+                                            tint,
                                             entry.displayName(),
                                             detail,
                                             () -> a.toast("站点来自远程清单，请更新清单文件后刷新"));

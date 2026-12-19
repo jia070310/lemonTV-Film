@@ -11,7 +11,6 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
-import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -22,11 +21,15 @@ import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /**
- * Short-lived, token-scoped LAN HTTP server for TV QR mobile input on any text field (URL,
- * credentials, device name, multiline rule/M3U, or numeric PIN). Enforces LAN peer checks, Host
- * header validation, and Origin / Sec-Fetch-Site CSRF guards.
+ * Fixed-port LAN HTTP server for TV QR mobile input on any text field (URL, credentials, device
+ * name, multiline rule/M3U, or numeric PIN). Enforces LAN peer checks, Host header validation, and
+ * Origin / Sec-Fetch-Site CSRF guards. No temporary token path — QR is {@code http://IP:PORT/}.
  */
 final class RemoteInputServer implements Closeable {
+    /** Prefer this port so the QR address stays stable across opens. */
+    static final int FIXED_PORT = 18780;
+    private static final int PORT_END = 18784;
+
     static final int MAX_BODY_BYTES = 128 * 1024;
     static final int MAX_FILE_BYTES = LiveCatalog.MAX_BYTES;
     static final int DEFAULT_MAX_CHARS = 8192;
@@ -109,22 +112,12 @@ final class RemoteInputServer implements Closeable {
                     });
 
     RemoteInputServer(FieldSpec fieldSpec, Listener handler) throws IOException {
-        this(
-                fieldSpec,
-                handler,
-                null,
-                TimeUnit.MINUTES.toMillis(10),
-                new InetSocketAddress("0.0.0.0", 0));
+        this(fieldSpec, handler, null, TimeUnit.MINUTES.toMillis(10), null);
     }
 
     RemoteInputServer(FieldSpec fieldSpec, Listener handler, FileListener fileHandler)
             throws IOException {
-        this(
-                fieldSpec,
-                handler,
-                fileHandler,
-                TimeUnit.MINUTES.toMillis(10),
-                new InetSocketAddress("0.0.0.0", 0));
+        this(fieldSpec, handler, fileHandler, TimeUnit.MINUTES.toMillis(10), null);
     }
 
     RemoteInputServer(FieldSpec fieldSpec, Listener handler, long ttlMs, InetSocketAddress bind)
@@ -146,13 +139,9 @@ final class RemoteInputServer implements Closeable {
         listener = handler;
         fileListener = fileHandler;
         expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ttlMs);
-        byte[] bytes = new byte[16];
-        new SecureRandom().nextBytes(bytes);
-        StringBuilder token = new StringBuilder(32);
-        for (byte b : bytes) token.append(String.format(Locale.ROOT, "%02x", b & 255));
-        path = "/input/" + token;
-        socket = new ServerSocket();
-        socket.bind(bind);
+        // Fixed root path — no /input/<token> temporary entrance.
+        path = "";
+        socket = bindFixedPort(bind);
         Thread accept =
                 new Thread(
                         () -> {
@@ -174,8 +163,29 @@ final class RemoteInputServer implements Closeable {
         accept.start();
     }
 
+    private static ServerSocket bindFixedPort(InetSocketAddress preferred) throws IOException {
+        if (preferred != null && preferred.getPort() > 0) {
+            ServerSocket s = new ServerSocket();
+            s.setReuseAddress(true);
+            s.bind(preferred);
+            return s;
+        }
+        IOException last = null;
+        for (int port = FIXED_PORT; port <= PORT_END; port++) {
+            try {
+                ServerSocket s = new ServerSocket();
+                s.setReuseAddress(true);
+                s.bind(new InetSocketAddress("0.0.0.0", port));
+                return s;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new IOException("无法启动扫码输入服务");
+    }
+
     String address(String host) {
-        return "http://" + host + ":" + socket.getLocalPort() + path;
+        return "http://" + host + ":" + socket.getLocalPort() + "/";
     }
 
     int port() {
@@ -264,9 +274,9 @@ final class RemoteInputServer implements Closeable {
                 reqPath = rawTarget.substring(0, qIdx);
                 queryString = rawTarget.substring(qIdx + 1);
             }
-            boolean isMain = reqPath.equals(path);
-            boolean isPush = reqPath.equals(path + "/push");
-            boolean isUpload = fileListener != null && reqPath.equals(path + "/upload");
+            boolean isMain = "/".equals(reqPath) || "".equals(reqPath);
+            boolean isPush = "/push".equals(reqPath);
+            boolean isUpload = fileListener != null && "/upload".equals(reqPath);
             if (!isMain && !isPush && !isUpload) {
                 reply(out, 404, "text/plain", "页面不存在");
                 return;

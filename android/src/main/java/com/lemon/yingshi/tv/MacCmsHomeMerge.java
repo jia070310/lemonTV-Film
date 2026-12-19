@@ -14,7 +14,6 @@ import java.util.concurrent.TimeUnit;
  * {@link MacCmsHealth} and skipped until a background probe recovers them.
  */
 final class MacCmsHomeMerge {
-    private static final long PEER_FETCH_TIMEOUT_MS = 8000L;
     /** Own pool — never nest onto MainActivity.worker while holding a worker thread. */
     private static final ExecutorService PEER_EXEC =
             Executors.newCachedThreadPool(
@@ -45,7 +44,8 @@ final class MacCmsHomeMerge {
 
     /**
      * Append peer home/category videos into {@code into}, deduped by normalized title. Runs peer
-     * fetches in parallel with a hard timeout so one slow site cannot block the library.
+     * fetches in parallel under a shared deadline; slow peers are cancelled and marked unavailable
+     * immediately so they are not waited on again.
      */
     static void mergePeerVideos(
             MainActivity a,
@@ -74,11 +74,18 @@ final class MacCmsHomeMerge {
                             () -> fetchPeerBatch(a, p, primaryCats, categoryId, primaryName)));
         }
 
+        long deadlineAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MacCmsHealth.PEER_DEADLINE_MS);
         for (int i = 0; i < futures.size(); i++) {
             Future<PeerBatch> f = futures.get(i);
             Cms.Site peer = peers.get(i);
+            long remainNs = deadlineAt - System.nanoTime();
+            if (remainNs <= 0) {
+                f.cancel(true);
+                MacCmsHealth.markTimeoutSite(a.prefs, peer);
+                continue;
+            }
             try {
-                PeerBatch batch = f.get(PEER_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                PeerBatch batch = f.get(remainNs, TimeUnit.NANOSECONDS);
                 if (batch == null) continue;
                 if (batch.timeout) {
                     MacCmsHealth.markTimeoutSite(a.prefs, peer);
@@ -103,9 +110,18 @@ final class MacCmsHomeMerge {
                 f.cancel(true);
                 MacCmsHealth.markTimeoutSite(a.prefs, peer);
             } catch (Throwable t) {
+                f.cancel(true);
                 if (MacCmsHealth.isTimeoutFailure(t)) {
                     MacCmsHealth.markTimeoutSite(a.prefs, peer);
                 }
+            }
+        }
+        // Cancel any still-running peers past the shared deadline.
+        for (int i = 0; i < futures.size(); i++) {
+            Future<PeerBatch> f = futures.get(i);
+            if (f != null && !f.isDone()) {
+                f.cancel(true);
+                MacCmsHealth.markTimeoutSite(a.prefs, peers.get(i));
             }
         }
     }
@@ -118,50 +134,81 @@ final class MacCmsHomeMerge {
             String primaryName) {
         PeerBatch batch = new PeerBatch();
         try {
-            SourceEngine engine = a.engine(peer);
-            String rawHome = engine.home();
-            List<Cms.Category> peerCats = Cms.categories(rawHome);
-            Cms.Listing list;
-            if (categoryId == null || categoryId.isEmpty()) {
-                list = HomeScreen.parseHomeListing(rawHome);
-                if (list.videos.isEmpty()) {
-                    try {
-                        list = Cms.listing(engine.homeVideos());
-                    } catch (Throwable ignored) {
-                    }
-                }
-                if (list.videos.isEmpty() && !peerCats.isEmpty()) {
-                    List<Cms.Category> roots = Cms.topLevelCategories(peerCats);
-                    String skip =
-                            !roots.isEmpty() ? roots.get(0).id : peerCats.get(0).id;
-                    list = Cms.listing(engine.category(skip, 1));
-                }
-            } else {
-                String peerCatId = matchCategoryId(peerCats, categoryId, primaryName);
-                if (peerCatId == null || peerCatId.isEmpty()) {
-                    batch.ok = true;
-                    return batch;
-                }
-                List<String> queryIds = Cms.expandCategoryQueryIds(peerCats, peerCatId);
-                if (queryIds.size() <= 1) {
-                    list = Cms.listing(engine.category(peerCatId, 1));
-                } else {
-                    list =
-                            Cms.mergeCategoryPages(
-                                    engine, queryIds, 1, java.util.Collections.emptyMap());
-                }
-            }
-            if (list != null && list.videos != null) {
-                HomeScreen.clean(list.videos);
-                tagVideos(peer, list.videos);
-                batch.videos.addAll(list.videos);
-            }
-            batch.ok = true;
+            final PeerBatch[] box = {batch};
+            Cms.withHttpTimeouts(
+                    MacCmsHealth.FAST_CONNECT_MS,
+                    MacCmsHealth.FAST_READ_MS,
+                    () -> {
+                        try {
+                            box[0] =
+                                    fetchPeerBatchUnscoped(
+                                            a, peer, primaryCats, categoryId, primaryName);
+                        } catch (Throwable e) {
+                            if (MacCmsHealth.isTimeoutFailure(e)
+                                    || Thread.currentThread().isInterrupted()) {
+                                box[0].timeout = true;
+                            }
+                        }
+                    });
+            batch = box[0];
         } catch (Throwable e) {
-            if (MacCmsHealth.isTimeoutFailure(e)) {
+            if (MacCmsHealth.isTimeoutFailure(e) || Thread.currentThread().isInterrupted()) {
                 batch.timeout = true;
             }
         }
+        return batch;
+    }
+
+    private static PeerBatch fetchPeerBatchUnscoped(
+            MainActivity a,
+            Cms.Site peer,
+            List<Cms.Category> primaryCats,
+            String categoryId,
+            String primaryName)
+            throws Exception {
+        PeerBatch batch = new PeerBatch();
+        if (Thread.currentThread().isInterrupted()) {
+            batch.timeout = true;
+            return batch;
+        }
+        SourceEngine engine = a.engine(peer);
+        String rawHome = engine.home();
+        List<Cms.Category> peerCats = Cms.categories(rawHome);
+        Cms.Listing list;
+        if (categoryId == null || categoryId.isEmpty()) {
+            list = HomeScreen.parseHomeListing(rawHome);
+            if (list.videos.isEmpty()) {
+                try {
+                    list = Cms.listing(engine.homeVideos());
+                } catch (Throwable ignored) {
+                }
+            }
+            if (list.videos.isEmpty() && !peerCats.isEmpty()) {
+                List<Cms.Category> roots = Cms.topLevelCategories(peerCats);
+                String skip = !roots.isEmpty() ? roots.get(0).id : peerCats.get(0).id;
+                list = Cms.listing(engine.category(skip, 1));
+            }
+        } else {
+            String peerCatId = matchCategoryId(peerCats, categoryId, primaryName);
+            if (peerCatId == null || peerCatId.isEmpty()) {
+                batch.ok = true;
+                return batch;
+            }
+            List<String> queryIds = Cms.expandCategoryQueryIds(peerCats, peerCatId);
+            if (queryIds.size() <= 1) {
+                list = Cms.listing(engine.category(peerCatId, 1));
+            } else {
+                list =
+                        Cms.mergeCategoryPages(
+                                engine, queryIds, 1, java.util.Collections.emptyMap());
+            }
+        }
+        if (list != null && list.videos != null) {
+            HomeScreen.clean(list.videos);
+            tagVideos(peer, list.videos);
+            batch.videos.addAll(list.videos);
+        }
+        batch.ok = true;
         return batch;
     }
 

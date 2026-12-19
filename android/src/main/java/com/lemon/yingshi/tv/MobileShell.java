@@ -707,13 +707,25 @@ final class MobileShell {
                     break;
                 }
             }
+            // Skip MacCMS peers that timed out / were marked unavailable.
+            if (currentSite != null && MacCmsBridge.isMacCmsSite(currentSite)) {
+                Cms.Site healthy = MacCmsHealth.resolveBrowseSite(a, currentSite);
+                if (healthy != null && !healthy.key.equals(currentSite.key)) {
+                    a.prefs.edit().putString(Prefs.SELECTED_SITE, healthy.key).apply();
+                    currentSite = healthy;
+                } else if (healthy == null
+                        || MacCmsHealth.isPausedSite(a.prefs, currentSite)) {
+                    currentSite = healthy;
+                }
+            }
             if (currentSite == null) {
                 for (Cms.Site s : a.config.sites) {
-                    if (a.available(s)) {
-                        currentSite = s;
-                        a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key).apply();
-                        break;
-                    }
+                    if (!a.available(s)) continue;
+                    if (MacCmsBridge.isMacCmsSite(s) && MacCmsHealth.isPausedSite(a.prefs, s))
+                        continue;
+                    currentSite = s;
+                    a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key).apply();
+                    break;
                 }
             }
         }

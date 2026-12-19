@@ -11,7 +11,6 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
-import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -25,11 +24,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Short-lived, token-scoped LAN HTTP server for TV search mobile QR input. Runs only while the TV
- * search page or QR dialog is open; enforces LAN peer check, Host header check, and Origin /
- * Sec-Fetch-Site CSRF guards.
+ * Fixed-port LAN HTTP server for TV search mobile QR input. Runs while the TV search page or QR
+ * dialog is open; enforces LAN peer check, Host header check, and Origin / Sec-Fetch-Site CSRF
+ * guards. No temporary token path — QR is {@code http://IP:PORT/}.
  */
 final class SearchInputServer implements Closeable {
+    static final int FIXED_PORT = 18785;
+    private static final int PORT_END = 18789;
+
     static final int MAX_BODY_BYTES = 8192;
     static final int MAX_KEYWORD_CODEPOINTS = 80;
 
@@ -64,20 +66,15 @@ final class SearchInputServer implements Closeable {
                     });
 
     SearchInputServer(Listener handler) throws IOException {
-        this(handler, TimeUnit.MINUTES.toMillis(10), new InetSocketAddress("0.0.0.0", 0));
+        this(handler, TimeUnit.MINUTES.toMillis(10), null);
     }
 
     SearchInputServer(Listener handler, long ttlMs, InetSocketAddress bind) throws IOException {
         if (handler == null) throw new IllegalArgumentException("listener required");
         listener = handler;
         expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ttlMs);
-        byte[] bytes = new byte[16];
-        new SecureRandom().nextBytes(bytes);
-        StringBuilder token = new StringBuilder(32);
-        for (byte b : bytes) token.append(String.format(Locale.ROOT, "%02x", b & 255));
-        path = "/search/" + token;
-        socket = new ServerSocket();
-        socket.bind(bind);
+        path = "";
+        socket = bindFixedPort(bind);
         Thread accept =
                 new Thread(
                         () -> {
@@ -99,8 +96,29 @@ final class SearchInputServer implements Closeable {
         accept.start();
     }
 
+    private static ServerSocket bindFixedPort(InetSocketAddress preferred) throws IOException {
+        if (preferred != null && preferred.getPort() > 0) {
+            ServerSocket s = new ServerSocket();
+            s.setReuseAddress(true);
+            s.bind(preferred);
+            return s;
+        }
+        IOException last = null;
+        for (int port = FIXED_PORT; port <= PORT_END; port++) {
+            try {
+                ServerSocket s = new ServerSocket();
+                s.setReuseAddress(true);
+                s.bind(new InetSocketAddress("0.0.0.0", port));
+                return s;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new IOException("无法启动搜索扫码服务");
+    }
+
     String address(String host) {
-        return "http://" + host + ":" + socket.getLocalPort() + path;
+        return "http://" + host + ":" + socket.getLocalPort() + "/";
     }
 
     int port() {
@@ -162,9 +180,9 @@ final class SearchInputServer implements Closeable {
             String reqPath = first[1];
             int qIdx = reqPath.indexOf('?');
             if (qIdx >= 0) reqPath = reqPath.substring(0, qIdx);
-            boolean isMain = reqPath.equals(path);
-            boolean isPush = reqPath.equals(path + "/push");
-            boolean isState = reqPath.equals(path + "/state");
+            boolean isMain = "/".equals(reqPath) || "".equals(reqPath);
+            boolean isPush = "/push".equals(reqPath);
+            boolean isState = "/state".equals(reqPath);
             if (!isMain && !isPush && !isState) {
                 reply(out, 404, "text/plain", "页面不存在");
                 return;

@@ -2604,6 +2604,14 @@ public final class MainActivity extends Activity {
                     break;
                 }
             }
+            // Skip paused/timeout MacCMS browse sources — jump to the next healthy peer.
+            if (MacCmsBridge.isMacCmsSite(site)) {
+                Cms.Site healthy = MacCmsHealth.resolveBrowseSite(this, site);
+                if (healthy != null && (site == null || !healthy.key.equals(site.key))) {
+                    prefs.edit().putString(Prefs.SELECTED_SITE, healthy.key).apply();
+                    site = healthy;
+                }
+            }
         }
         new HomeScreen(this, site).show();
     }

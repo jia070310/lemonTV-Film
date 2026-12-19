@@ -6,6 +6,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.util.List;
 
@@ -21,6 +22,94 @@ final class MacCmsSettings {
         return MacCmsCatalog.summary(a);
     }
 
+    /** Show sync + probe outcome without leaving the settings page. */
+    static void showRefreshResult(MainActivity a, MacCmsCatalog.Result r) {
+        if (a == null || a.isFinishing() || r == null) return;
+        String title = r.success ? "清单刷新结果" : "清单刷新失败";
+        String body =
+                r.message == null || r.message.isEmpty()
+                        ? (r.success ? "已完成" : "同步失败")
+                        : r.message;
+        new AppDialog.Builder(a)
+                .setTitle(title)
+                .setMessage(body)
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    /** Progress dialog while syncing catalog + probing each site. */
+    static final class RefreshProgress {
+        final AppDialog dialog;
+        final ProgressBar bar;
+        final TextView label;
+
+        RefreshProgress(AppDialog dialog, ProgressBar bar, TextView label) {
+            this.dialog = dialog;
+            this.bar = bar;
+            this.label = label;
+        }
+
+        void update(int step, int total, String text) {
+            if (bar != null) {
+                int max = Math.max(1, total);
+                bar.setMax(max);
+                bar.setProgress(Math.max(0, Math.min(step, max)));
+            }
+            if (label != null && text != null) label.setText(text);
+        }
+
+        void close() {
+            try {
+                if (dialog != null && dialog.isShowing()) dialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static RefreshProgress showRefreshProgress(MainActivity a) {
+        LinearLayout box = a.vertical();
+        box.setPadding(0, a.dp(4), 0, a.dp(4));
+        TextView label = a.text("正在准备…", 13.5f, MainActivity.MUTED);
+        label.setPadding(0, 0, 0, a.dp(12));
+        box.addView(label);
+        ProgressBar bar =
+                new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        AppDialog dialog =
+                new AppDialog.Builder(a)
+                        .setTitle("刷新资源清单")
+                        .setNarrow(true)
+                        .setView(box)
+                        .create();
+        dialog.setCancelable(false);
+        dialog.show();
+        return new RefreshProgress(dialog, bar, label);
+    }
+
+    /** Sync catalog + probe sites with on-screen progress; stays on settings page. */
+    static void runRefreshWithProgress(MainActivity a, Runnable afterStayOnPage) {
+        if (a == null || a.isFinishing()) return;
+        if (MacCmsCatalog.catalogUrl(a.prefs).isEmpty()) {
+            a.toast("请先订阅资源清单");
+            showCatalogDialog(a);
+            return;
+        }
+        final RefreshProgress progress = showRefreshProgress(a);
+        MacCmsCatalog.fetchAndApplyAsync(
+                a,
+                true,
+                false,
+                (step, total, label) -> progress.update(step, total, label),
+                r -> {
+                    progress.close();
+                    if (a.isFinishing()) return;
+                    showRefreshResult(a, r);
+                    if (afterStayOnPage != null) afterStayOnPage.run();
+                });
+    }
+
     static void addRows(SettingsScreen s) {
         MainActivity a = s.a;
         String catalog = MacCmsCatalog.catalogUrl(a.prefs);
@@ -33,17 +122,12 @@ final class MacCmsSettings {
                 "立即刷新清单",
                 MacCmsCatalog.summary(a),
                 "settings-maccms-refresh",
-                () -> {
-                    if (MacCmsCatalog.catalogUrl(a.prefs).isEmpty()) {
-                        a.toast("请先订阅资源清单");
-                        showCatalogDialog(a);
-                        return;
-                    }
-                    MacCmsCatalog.fetchAndApplyAsync(
-                            a, true, true, () -> {
-                                if (!a.isFinishing()) a.refresh();
-                            });
-                });
+                () ->
+                        runRefreshWithProgress(
+                                a,
+                                () -> {
+                                    if (!a.isFinishing()) s.reloadResourcePaneInPlace();
+                                }));
         List<MacCmsBridge.ServerEntry> servers = MacCmsBridge.loadServerEntries(a.prefs);
         if (servers.isEmpty()) {
             s.link("已启用站点", "清单同步后显示", "settings-maccms-empty", () -> {});
@@ -69,7 +153,7 @@ final class MacCmsSettings {
 
     private static String statusDetail(MacCmsBridge.ServerEntry e) {
         String status =
-                e.isOnline() ? "在线" : (e.isOffline() ? "断开" : "来自清单");
+                e.isOnline() ? "在线" : (e.isOffline() ? "不可用" : "来自清单");
         return status + " · " + e.url;
     }
 
@@ -146,25 +230,8 @@ final class MacCmsSettings {
                                         return;
                                     }
                                     d.dismiss();
-                                    a.toast("正在同步资源清单…");
-                                    a.worker.execute(
-                                            () -> {
-                                                try {
-                                                    MacCmsCatalog.Result r =
-                                                            MacCmsCatalog.subscribeAndApplyBlocking(
-                                                                    a, url, true);
-                                                    a.ui.post(
-                                                            () -> {
-                                                                a.toast(r.message);
-                                                                a.refresh();
-                                                            });
-                                                } catch (Throwable t) {
-                                                    a.ui.post(
-                                                            () ->
-                                                                    a.toast(
-                                                                            a.message(t)));
-                                                }
-                                            });
+                                    MacCmsCatalog.setCatalogUrl(a.prefs, url);
+                                    runRefreshWithProgress(a, null);
                                 });
                     }
                 });
@@ -225,9 +292,10 @@ final class MacCmsSettings {
                             System.currentTimeMillis());
                     a.ui.post(
                             () -> {
+                                if (a.isFinishing()) return;
                                 a.toast(result.message);
                                 if (parent != null && parent.isShowing()) parent.dismiss();
-                                a.refresh();
+                                // Stay on settings — do not a.refresh() (would leave 资源管理).
                             });
                 });
     }

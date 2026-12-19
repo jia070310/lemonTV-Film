@@ -584,6 +584,24 @@ final class HomeScreen {
         a.prefs.edit().putString(Prefs.LOADING_SITE, siteKey == null ? "" : siteKey).commit();
     }
 
+    /** Mark timed-out MacCMS site unavailable and reopen home on the next healthy peer. */
+    private boolean failoverAfterTimeout(Throwable e, int token) {
+        if (!MacCmsBridge.isMacCmsSite(site) || !MacCmsHealth.isTimeoutFailure(e)) return false;
+        MacCmsHealth.markTimeoutSite(a.prefs, site);
+        Cms.Site next = MacCmsHealth.pickFailoverSite(a, site);
+        if (next == null) return false;
+        String tip = MacCmsHealth.switchBrowseSite(a, site, next);
+        a.ui.post(
+                () -> {
+                    a.prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
+                    if (!active() || token != request) return;
+                    busy = false;
+                    if (tip != null && !tip.isEmpty()) a.toast(tip);
+                    a.contentHome(next);
+                });
+        return true;
+    }
+
     void loadHome() {
         if (busy) return;
         busy = true;
@@ -599,9 +617,18 @@ final class HomeScreen {
                         SourceEngine engine = a.engine(site);
                         String raw;
                         try {
-                            raw = engine.home();
+                            if (MacCmsBridge.isMacCmsSite(site)) {
+                                raw =
+                                        Cms.withHttpTimeouts(
+                                                MacCmsHealth.FAST_CONNECT_MS,
+                                                MacCmsHealth.FAST_READ_MS,
+                                                engine::home);
+                            } else {
+                                raw = engine.home();
+                            }
                             MacCmsHealth.markOkSite(a.prefs, site);
                         } catch (Throwable primaryErr) {
+                            if (failoverAfterTimeout(primaryErr, token)) return;
                             if (MacCmsHealth.isTimeoutFailure(primaryErr)) {
                                 MacCmsHealth.markTimeoutSite(a.prefs, site);
                             }
@@ -670,6 +697,7 @@ final class HomeScreen {
                                 });
                     } catch (Throwable e) {
                         AppLog.w("HomeScreen", "loadHome failed for " + site.key, e);
+                        if (failoverAfterTimeout(e, token)) return;
                         if (MacCmsHealth.isTimeoutFailure(e)) {
                             MacCmsHealth.markTimeoutSite(a.prefs, site);
                         }
@@ -2379,22 +2407,33 @@ final class HomeScreen {
                         long[] phases = new long[2];
                         Cms.Listing list;
                         try {
-                            list =
-                                    SourceGate.measured(
-                                            phases,
-                                            () -> {
-                                                if (queryIds.size() <= 1) {
-                                                    return Cms.listing(
-                                                            engine.category(
-                                                                    effectiveCategory,
-                                                                    page,
-                                                                    remoteFilters));
-                                                }
-                                                return Cms.mergeCategoryPages(
-                                                        engine, queryIds, page, remoteFilters);
-                                            });
+                            java.util.concurrent.Callable<Cms.Listing> fetch =
+                                    () -> {
+                                        if (queryIds.size() <= 1) {
+                                            return Cms.listing(
+                                                    engine.category(
+                                                            effectiveCategory,
+                                                            page,
+                                                            remoteFilters));
+                                        }
+                                        return Cms.mergeCategoryPages(
+                                                engine, queryIds, page, remoteFilters);
+                                    };
+                            if (MacCmsBridge.isMacCmsSite(site)) {
+                                list =
+                                        SourceGate.measured(
+                                                phases,
+                                                () ->
+                                                        Cms.withHttpTimeouts(
+                                                                MacCmsHealth.FAST_CONNECT_MS,
+                                                                MacCmsHealth.FAST_READ_MS,
+                                                                fetch));
+                            } else {
+                                list = SourceGate.measured(phases, fetch);
+                            }
                             MacCmsHealth.markOkSite(a.prefs, site);
                         } catch (Throwable catErr) {
+                            if (failoverAfterTimeout(catErr, token)) return;
                             if (MacCmsHealth.isTimeoutFailure(catErr)) {
                                 MacCmsHealth.markTimeoutSite(a.prefs, site);
                             }
@@ -2568,6 +2607,10 @@ final class HomeScreen {
                                 });
                     } catch (Throwable e) {
                         AppLog.w("HomeScreen", "loadCategory failed for " + site.key, e);
+                        if (failoverAfterTimeout(e, token)) return;
+                        if (MacCmsHealth.isTimeoutFailure(e)) {
+                            MacCmsHealth.markTimeoutSite(a.prefs, site);
+                        }
                         a.ui.post(
                                 () -> {
                                     if (!active() || token != request) return;

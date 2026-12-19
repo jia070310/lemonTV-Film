@@ -22,6 +22,48 @@ public final class Cms {
             "Mozilla/5.0 (Linux; Android 11; TVBox) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Version/4.0 Chrome/114.0.0.0 Safari/537.36";
 
+    private static final int DEFAULT_CONNECT_TIMEOUT_MS = 12000;
+    private static final int DEFAULT_READ_TIMEOUT_MS = 18000;
+    /** Optional per-thread override: [connectMs, readMs] for fast MacCMS failover. */
+    private static final ThreadLocal<int[]> HTTP_TIMEOUT_OVERRIDE = new ThreadLocal<>();
+
+    /** Run {@code body} with shorter HTTP timeouts (restored afterward). */
+    public static void withHttpTimeouts(int connectMs, int readMs, Runnable body) {
+        int[] prev = HTTP_TIMEOUT_OVERRIDE.get();
+        HTTP_TIMEOUT_OVERRIDE.set(
+                new int[] {Math.max(500, connectMs), Math.max(500, readMs)});
+        try {
+            body.run();
+        } finally {
+            if (prev == null) HTTP_TIMEOUT_OVERRIDE.remove();
+            else HTTP_TIMEOUT_OVERRIDE.set(prev);
+        }
+    }
+
+    /** Like {@link #withHttpTimeouts(int, int, Runnable)} but returns a value / rethrows. */
+    public static <T> T withHttpTimeouts(
+            int connectMs, int readMs, java.util.concurrent.Callable<T> body) throws Exception {
+        int[] prev = HTTP_TIMEOUT_OVERRIDE.get();
+        HTTP_TIMEOUT_OVERRIDE.set(
+                new int[] {Math.max(500, connectMs), Math.max(500, readMs)});
+        try {
+            return body.call();
+        } finally {
+            if (prev == null) HTTP_TIMEOUT_OVERRIDE.remove();
+            else HTTP_TIMEOUT_OVERRIDE.set(prev);
+        }
+    }
+
+    private static int connectTimeoutMs() {
+        int[] o = HTTP_TIMEOUT_OVERRIDE.get();
+        return o != null && o.length >= 1 ? o[0] : DEFAULT_CONNECT_TIMEOUT_MS;
+    }
+
+    private static int readTimeoutMs() {
+        int[] o = HTTP_TIMEOUT_OVERRIDE.get();
+        return o != null && o.length >= 2 ? o[1] : DEFAULT_READ_TIMEOUT_MS;
+    }
+
     private static final String[] DEFAULT_DOH_ENDPOINTS = {
         "https://223.5.5.5/dns-query",
         "https://1.12.12.12/dns-query",
@@ -2087,8 +2129,8 @@ public final class Cms {
             boolean canFallbackDirect =
                     !forceDirect && dohOverride == null && hasActiveHttpProxy(next);
             HttpURLConnection c = openConnectionWithOverride(next, dohOverride, forceDirect);
-            c.setConnectTimeout(12000);
-            c.setReadTimeout(18000);
+            c.setConnectTimeout(connectTimeoutMs());
+            c.setReadTimeout(readTimeoutMs());
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("User-Agent", effectiveUa != null ? effectiveUa : USER_AGENT);
             for (Map.Entry<String, String> e : forwarded.entrySet()) {

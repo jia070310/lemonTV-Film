@@ -4,12 +4,24 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Merges play lines from peer MacCMS sites into one detail so all enabled resources appear as
  * multi playback 线路 (not exclusive single-source).
  */
 final class MacCmsLineMerge {
+    private static final ExecutorService PEER_EXEC =
+            Executors.newCachedThreadPool(
+                    r -> {
+                        Thread t = new Thread(r, "maccms-line-peer");
+                        t.setDaemon(true);
+                        return t;
+                    });
+
     private MacCmsLineMerge() {}
 
     static void tagLines(Cms.Site site, Cms.Video video) {
@@ -30,7 +42,7 @@ final class MacCmsLineMerge {
             if (s.key.equals(primary.key)) continue;
             if (!MacCmsBridge.isMacCmsSite(s)) continue;
             if (!SourceController.available(a, s)) continue;
-            if (MacCmsHealth.isPausedSite(a.prefs, s)) continue;
+            if (MacCmsHealth.shouldSkipSite(a, s)) continue;
             n++;
         }
         return n;
@@ -38,7 +50,8 @@ final class MacCmsLineMerge {
 
     /**
      * Search other MacCMS sites for the same title and append their lines (prefixed with site
-     * name). Runs on a worker thread; mutates {@code video.lines} in place.
+     * name). Runs on a worker thread; mutates {@code video.lines} in place. Peers are queried in
+     * parallel under a shared deadline; timeouts mark the peer unavailable immediately.
      */
     static void mergePeers(MainActivity a, Cms.Site primary, Cms.Video video) {
         if (a == null
@@ -68,61 +81,142 @@ final class MacCmsLineMerge {
             }
         }
 
+        List<Cms.Site> peers = new ArrayList<>();
         for (Cms.Site peer : a.config.sites) {
             if (peer == null || peer.key == null || peer.key.isEmpty()) continue;
             if (peer.key.equals(primary.key)) continue;
             if (!MacCmsBridge.isMacCmsSite(peer)) continue;
             if (!SourceController.available(a, peer)) continue;
-            if (MacCmsHealth.isPausedSite(a.prefs, peer)) continue;
+            if (MacCmsHealth.shouldSkipSite(a, peer)) continue;
+            peers.add(peer);
+        }
+        if (peers.isEmpty()) return;
+
+        List<Future<PeerLines>> futures = new ArrayList<>();
+        for (Cms.Site peer : peers) {
+            final Cms.Site p = peer;
+            futures.add(PEER_EXEC.submit(() -> fetchPeerLines(a, p, title, norm)));
+        }
+
+        long deadlineAt =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MacCmsHealth.PEER_DEADLINE_MS);
+        for (int i = 0; i < futures.size(); i++) {
+            Future<PeerLines> f = futures.get(i);
+            Cms.Site peer = peers.get(i);
+            long remainNs = deadlineAt - System.nanoTime();
+            if (remainNs <= 0) {
+                f.cancel(true);
+                MacCmsHealth.markTimeoutSite(a.prefs, peer);
+                continue;
+            }
             try {
-                SourceEngine engine = a.engine(peer);
-                Cms.Video match = null;
-                for (String query : searchQueries(title)) {
-                    if (query.isEmpty()) continue;
-                    Cms.Listing search = Cms.listing(engine.search(query, 1));
-                    match = pickBestMatch(search.videos, norm);
-                    if (match != null) break;
-                }
-                if (match == null || match.id == null || match.id.trim().isEmpty()) {
-                    AppLog.w(
-                            "MacCmsLineMerge",
-                            "no title match on peer " + peer.key + " for «" + title + "»");
+                PeerLines got = f.get(remainNs, TimeUnit.NANOSECONDS);
+                if (got == null) continue;
+                if (got.timeout) {
+                    MacCmsHealth.markTimeoutSite(a.prefs, peer);
                     continue;
                 }
-                Cms.Listing detail = Cms.listing(engine.detail(match.id.trim()));
-                if (detail.videos.isEmpty()) continue;
-                Cms.Video peerVideo = detail.videos.get(0);
-                if (peerVideo.lines == null || peerVideo.lines.isEmpty()) continue;
-                String peerLabel =
-                        peer.name != null && !peer.name.trim().isEmpty()
-                                ? peer.name.trim()
-                                : "片源";
-                int added = 0;
-                for (Cms.Line line : peerVideo.lines) {
-                    if (line == null || line.episodes == null || line.episodes.isEmpty()) continue;
-                    Cms.Line copy = copyLine(line);
-                    copy.siteKey = peer.key;
-                    String ln =
-                            copy.name == null || copy.name.trim().isEmpty()
-                                    ? "线路"
-                                    : copy.name.trim();
-                    if (!ln.startsWith(peerLabel)) copy.name = peerLabel + " · " + ln;
-                    video.lines.add(copy);
-                    added++;
-                }
-                if (added > 0) {
-                    MacCmsHealth.markOkSite(a.prefs, peer);
-                    AppLog.w(
-                            "MacCmsLineMerge",
-                            "merged " + added + " line(s) from " + peer.key + " / " + peerLabel);
-                }
-            } catch (Throwable e) {
-                if (MacCmsHealth.isTimeoutFailure(e)) {
+                if (got.lines.isEmpty()) continue;
+                video.lines.addAll(got.lines);
+                MacCmsHealth.markOkSite(a.prefs, peer);
+                AppLog.w(
+                        "MacCmsLineMerge",
+                        "merged "
+                                + got.lines.size()
+                                + " line(s) from "
+                                + peer.key
+                                + " / "
+                                + got.label);
+            } catch (java.util.concurrent.TimeoutException te) {
+                f.cancel(true);
+                MacCmsHealth.markTimeoutSite(a.prefs, peer);
+            } catch (Throwable t) {
+                f.cancel(true);
+                if (MacCmsHealth.isTimeoutFailure(t)) {
                     MacCmsHealth.markTimeoutSite(a.prefs, peer);
                 }
-                AppLog.w("MacCmsLineMerge", "peer merge failed for " + peer.key, e);
+                AppLog.w("MacCmsLineMerge", "peer merge failed for " + peer.key, t);
             }
         }
+        for (int i = 0; i < futures.size(); i++) {
+            Future<PeerLines> f = futures.get(i);
+            if (f != null && !f.isDone()) {
+                f.cancel(true);
+                MacCmsHealth.markTimeoutSite(a.prefs, peers.get(i));
+            }
+        }
+    }
+
+    private static PeerLines fetchPeerLines(
+            MainActivity a, Cms.Site peer, String title, String norm) {
+        PeerLines out = new PeerLines();
+        out.label =
+                peer.name != null && !peer.name.trim().isEmpty() ? peer.name.trim() : "片源";
+        try {
+            final PeerLines[] box = {out};
+            Cms.withHttpTimeouts(
+                    MacCmsHealth.FAST_CONNECT_MS,
+                    MacCmsHealth.FAST_READ_MS,
+                    () -> {
+                        try {
+                            box[0] = fetchPeerLinesUnscoped(a, peer, title, norm);
+                        } catch (Throwable e) {
+                            if (MacCmsHealth.isTimeoutFailure(e)
+                                    || Thread.currentThread().isInterrupted()) {
+                                box[0].timeout = true;
+                            }
+                        }
+                    });
+            out = box[0];
+        } catch (Throwable e) {
+            if (MacCmsHealth.isTimeoutFailure(e) || Thread.currentThread().isInterrupted()) {
+                out.timeout = true;
+            }
+        }
+        return out;
+    }
+
+    private static PeerLines fetchPeerLinesUnscoped(
+            MainActivity a, Cms.Site peer, String title, String norm) throws Exception {
+        PeerLines out = new PeerLines();
+        out.label =
+                peer.name != null && !peer.name.trim().isEmpty() ? peer.name.trim() : "片源";
+        if (Thread.currentThread().isInterrupted()) {
+            out.timeout = true;
+            return out;
+        }
+        SourceEngine engine = a.engine(peer);
+        Cms.Video match = null;
+        for (String query : searchQueries(title)) {
+            if (query.isEmpty()) continue;
+            if (Thread.currentThread().isInterrupted()) {
+                out.timeout = true;
+                return out;
+            }
+            Cms.Listing search = Cms.listing(engine.search(query, 1));
+            match = pickBestMatch(search.videos, norm);
+            if (match != null) break;
+        }
+        if (match == null || match.id == null || match.id.trim().isEmpty()) {
+            AppLog.w(
+                    "MacCmsLineMerge",
+                    "no title match on peer " + peer.key + " for «" + title + "»");
+            return out;
+        }
+        Cms.Listing detail = Cms.listing(engine.detail(match.id.trim()));
+        if (detail.videos.isEmpty()) return out;
+        Cms.Video peerVideo = detail.videos.get(0);
+        if (peerVideo.lines == null || peerVideo.lines.isEmpty()) return out;
+        for (Cms.Line line : peerVideo.lines) {
+            if (line == null || line.episodes == null || line.episodes.isEmpty()) continue;
+            Cms.Line copy = copyLine(line);
+            copy.siteKey = peer.key;
+            String ln =
+                    copy.name == null || copy.name.trim().isEmpty() ? "线路" : copy.name.trim();
+            if (!ln.startsWith(out.label)) copy.name = out.label + " · " + ln;
+            out.lines.add(copy);
+        }
+        return out;
     }
 
     private static List<String> searchQueries(String title) {
@@ -219,5 +313,11 @@ final class MacCmsLineMerge {
             out.episodes.add(copy);
         }
         return out;
+    }
+
+    private static final class PeerLines {
+        final List<Cms.Line> lines = new ArrayList<>();
+        String label = "";
+        boolean timeout;
     }
 }

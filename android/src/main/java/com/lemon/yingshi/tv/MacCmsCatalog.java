@@ -92,30 +92,55 @@ final class MacCmsCatalog {
         long last = a.prefs.getLong(PREFS_LAST_OK, 0L);
         long now = System.currentTimeMillis();
         if (last > 0L && now - last < AUTO_INTERVAL_MS) return;
-        fetchAndApplyAsync(a, false, false, null);
+        fetchAndApplyAsync(a, false, false, (Done) null);
     }
 
-    /** Manual or forced refresh; {@code toast} controls user-visible feedback. */
+    interface Done {
+        void accept(Result result);
+    }
+
+    /** step is 0-based progress within {@code total} steps; label is user-facing. */
+    interface Progress {
+        void onStep(int step, int total, String label);
+    }
+
+    /** Manual or forced refresh. Does not navigate away — callers refresh UI in place. */
     static void fetchAndApplyAsync(
             MainActivity a, boolean force, boolean toast, Runnable onDone) {
+        fetchAndApplyAsync(
+                a,
+                force,
+                toast,
+                null,
+                onDone == null ? null : (Result ignored) -> onDone.run());
+    }
+
+    static void fetchAndApplyAsync(
+            MainActivity a, boolean force, boolean toast, Done onDone) {
+        fetchAndApplyAsync(a, force, toast, null, onDone);
+    }
+
+    static void fetchAndApplyAsync(
+            MainActivity a, boolean force, boolean toast, Progress progress, Done onDone) {
         if (a == null || a.prefs == null) {
-            if (onDone != null) onDone.run();
+            if (onDone != null) onDone.accept(new Result(false, false, "未就绪", 0));
             return;
         }
         final String url = catalogUrl(a.prefs);
         if (url.isEmpty() || !Cms.isHttp(url)) {
-            if (toast) a.toast("请先填写资源清单地址");
-            if (onDone != null) onDone.run();
+            Result bad = new Result(false, false, "请先填写资源清单地址", 0);
+            if (toast) a.toast(bad.message);
+            if (onDone != null) onDone.accept(bad);
             return;
         }
         if (!RUNNING.compareAndSet(false, true)) {
-            if (toast) a.toast("正在同步资源清单…");
-            if (onDone != null) onDone.run();
+            a.toast("正在同步资源清单…");
             return;
         }
         if (toast) a.toast("正在同步资源清单…");
         a.worker.execute(
                 () -> {
+                    notifyProgress(a, progress, 0, 1, "正在下载并同步清单…");
                     Result result;
                     try {
                         result = fetchAndApplySync(a, url, force);
@@ -124,21 +149,124 @@ final class MacCmsCatalog {
                         if (msg == null || msg.isEmpty()) msg = "同步失败";
                         result = new Result(false, false, msg, 0);
                     }
+                    String probeReport = "";
+                    if (result.success) {
+                        try {
+                            probeReport = probeAllServers(a, progress);
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     final Result r = result;
+                    final String report = probeReport;
                     a.ui.post(
                             () -> {
                                 RUNNING.set(false);
                                 if (!a.isFinishing()) {
-                                    a.prefs
-                                            .edit()
-                                            .putString(PREFS_STATUS, formatStatus(r))
-                                            .apply();
-                                    if (toast) a.toast(r.message);
-                                    if (r.success && r.changed) a.refresh();
+                                    String statusLine =
+                                            report.isEmpty()
+                                                    ? formatStatus(r)
+                                                    : (formatStatus(r)
+                                                            + " · "
+                                                            + shortProbeSummary(report));
+                                    a.prefs.edit().putString(PREFS_STATUS, statusLine).apply();
+                                    if (toast && report.isEmpty()) a.toast(r.message);
                                 }
-                                if (onDone != null) onDone.run();
+                                if (onDone != null) {
+                                    onDone.accept(
+                                            report.isEmpty()
+                                                    ? r
+                                                    : new Result(
+                                                            r.success,
+                                                            r.changed,
+                                                            r.message + "\n\n" + report,
+                                                            r.serverCount));
+                                }
                             });
                 });
+    }
+
+    private static void notifyProgress(
+            MainActivity a, Progress progress, int step, int total, String label) {
+        if (progress == null || a == null) return;
+        final int s = step;
+        final int t = Math.max(1, total);
+        final String l = label == null ? "" : label;
+        a.ui.post(() -> progress.onStep(s, t, l));
+    }
+
+    /** Probe every saved MacCMS server; updates online/offline meta. Returns multi-line report. */
+    static String probeAllServers(MainActivity a) {
+        return probeAllServers(a, null);
+    }
+
+    static String probeAllServers(MainActivity a, Progress progress) {
+        if (a == null || a.prefs == null) return "";
+        List<MacCmsBridge.ServerEntry> servers = MacCmsBridge.loadServerEntries(a.prefs);
+        if (servers.isEmpty()) return "清单内无站点";
+        int total = servers.size();
+        int online = 0;
+        int offline = 0;
+        StringBuilder lines = new StringBuilder();
+        int index = 0;
+        for (MacCmsBridge.ServerEntry e : servers) {
+            if (e == null || e.url == null || e.url.isEmpty()) continue;
+            index++;
+            String name =
+                    e.name != null && !e.name.trim().isEmpty() ? e.name.trim() : e.url;
+            notifyProgress(
+                    a,
+                    progress,
+                    index,
+                    total,
+                    "探测 " + index + "/" + total + " · " + name);
+            final MacCmsBridge.TestResult[] box = new MacCmsBridge.TestResult[1];
+            try {
+                Cms.withHttpTimeouts(
+                        MacCmsHealth.FAST_CONNECT_MS,
+                        MacCmsHealth.FAST_READ_MS,
+                        () -> box[0] = MacCmsBridge.testConnection(e.url));
+            } catch (Throwable t) {
+                box[0] = new MacCmsBridge.TestResult(false, "探测异常");
+            }
+            MacCmsBridge.TestResult tr = box[0];
+            boolean ok = tr != null && tr.success;
+            String status =
+                    ok ? MacCmsBridge.STATUS_AVAILABLE : MacCmsBridge.STATUS_UNAVAILABLE;
+            long now = System.currentTimeMillis();
+            MacCmsBridge.updateServerMeta(a.prefs, e.url, e.name, status, now);
+            if (ok) {
+                online++;
+                MacCmsHealth.markOk(a.prefs, e.url);
+            } else {
+                offline++;
+                MacCmsHealth.markTimeout(
+                        a.prefs,
+                        e.url,
+                        tr != null && tr.message != null && !tr.message.isEmpty()
+                                ? tr.message
+                                : "probe-fail");
+            }
+            lines.append(ok ? "● " : "○ ")
+                    .append(name)
+                    .append(ok ? " · 在线" : " · 不可用");
+            if (!ok && tr != null && tr.message != null && !tr.message.isEmpty()) {
+                lines.append("（").append(tr.message).append("）");
+            }
+            lines.append('\n');
+        }
+        StringBuilder head = new StringBuilder();
+        head.append("探测完成：在线 ")
+                .append(online)
+                .append(" · 不可用 ")
+                .append(offline)
+                .append('\n');
+        return head.append(lines).toString().trim();
+    }
+
+    private static String shortProbeSummary(String report) {
+        if (report == null || report.isEmpty()) return "";
+        int nl = report.indexOf('\n');
+        return nl > 0 ? report.substring(0, nl) : report;
     }
 
     /**

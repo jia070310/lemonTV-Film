@@ -715,6 +715,36 @@ final class SettingsScreen {
         lemonResourceRows();
     }
 
+    /** Rebuild resource rows in the TV split pane (or stay on phone page) without leaving settings. */
+    void reloadResourcePaneInPlace() {
+        if (a.isFinishing()) return;
+        if (a.isTvDevice()
+                && tvRightHost != null
+                && tvCategoryPanes != null
+                && TV_CAT_RESOURCE < tvCategoryPanes.length
+                && tvCategoryPanes[TV_CAT_RESOURCE] != null) {
+            LinearLayout pane = tvCategoryPanes[TV_CAT_RESOURCE];
+            pane.removeAllViews();
+            LinearLayout prevBody = a.body;
+            int prevBuilding = tvBuildingCategory;
+            tvBuildingCategory = TV_CAT_RESOURCE;
+            a.body = pane;
+            try {
+                renderTvRightHeader(pane, "资源管理", "订阅远程资源清单，自动同步其中的 MacCMS 站点。");
+                tvCategoryFirstControls[TV_CAT_RESOURCE] = null;
+                lemonResourceRows();
+            } finally {
+                a.body = prevBody;
+                tvBuildingCategory = prevBuilding;
+            }
+            return;
+        }
+        // Phone / non-TV settings: re-render current settings screen only.
+        if (a.current != null && a.current.render != null) {
+            a.current.render.run();
+        }
+    }
+
     void lemonHome() {
         page("首页设置", "首页分类、敏感词过滤与本地缓存。");
         lemonHomeRows();

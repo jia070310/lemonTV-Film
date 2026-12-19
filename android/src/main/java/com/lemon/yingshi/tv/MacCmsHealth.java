@@ -22,6 +22,12 @@ final class MacCmsHealth {
     /** How often to retest paused sources in the background. */
     private static final long PROBE_SWEEP_MS = 3L * 60 * 60 * 1000; // 3h
 
+    /** Fast MacCMS list/detail HTTP budgets — fail over instead of waiting on a dead peer. */
+    static final int FAST_CONNECT_MS = 3500;
+    static final int FAST_READ_MS = 4500;
+    /** Hard wall-clock budget for one peer batch (home/category/line merge). */
+    static final long PEER_DEADLINE_MS = 5000L;
+
     private static final AtomicBoolean probing = new AtomicBoolean(false);
 
     private MacCmsHealth() {}
@@ -110,16 +116,27 @@ final class MacCmsHealth {
         if (!base.isEmpty()) markOk(prefs, base);
     }
 
-    /** Healthy MacCMS sites from config (not paused). Primary browse site always included. */
+    /**
+     * True when this MacCMS site was marked unavailable (timeout / probe fail) and should be
+     * skipped without another connectivity attempt.
+     */
+    static boolean shouldSkipSite(MainActivity a, Cms.Site site) {
+        if (site == null || a == null || a.prefs == null) return false;
+        if (isPausedSite(a.prefs, site)) return true;
+        String base = MacCmsBridge.baseFromSite(site, a.prefs);
+        if (base.isEmpty()) return false;
+        MacCmsBridge.ServerEntry e = MacCmsBridge.findServer(a.prefs, base);
+        return e != null && e.isOffline();
+    }
+
+    /** Healthy MacCMS sites from config (not paused / not offline). */
     static List<Cms.Site> healthyMacSites(MainActivity a, Cms.Site primary) {
         List<Cms.Site> out = new ArrayList<>();
         if (a == null || a.config == null || a.config.sites == null) return out;
-        String primaryKey = primary != null ? primary.key : "";
         for (Cms.Site s : a.config.sites) {
             if (s == null || !MacCmsBridge.isMacCmsSite(s)) continue;
             if (!SourceController.available(a, s)) continue;
-            boolean isPrimary = primaryKey != null && primaryKey.equals(s.key);
-            if (!isPrimary && isPausedSite(a.prefs, s)) continue;
+            if (shouldSkipSite(a, s)) continue;
             out.add(s);
         }
         return out;
@@ -133,6 +150,47 @@ final class MacCmsHealth {
             if (s != null && s.key != null && !s.key.equals(primary.key)) out.add(s);
         }
         return out;
+    }
+
+    /**
+     * Prefer {@code preferred} when healthy; otherwise first non-paused MacCMS site (excluding
+     * {@code preferred} if it just failed).
+     */
+    static Cms.Site resolveBrowseSite(MainActivity a, Cms.Site preferred) {
+        if (preferred != null
+                && MacCmsBridge.isMacCmsSite(preferred)
+                && SourceController.available(a, preferred)
+                && !shouldSkipSite(a, preferred)) {
+            return preferred;
+        }
+        return pickFailoverSite(a, preferred);
+    }
+
+    /** Next healthy MacCMS site after {@code failed} (or any healthy if failed is null). */
+    static Cms.Site pickFailoverSite(MainActivity a, Cms.Site failed) {
+        if (a == null || a.config == null || a.config.sites == null) return null;
+        String failedKey = failed != null ? failed.key : null;
+        for (Cms.Site s : a.config.sites) {
+            if (s == null || !MacCmsBridge.isMacCmsSite(s)) continue;
+            if (failedKey != null && failedKey.equals(s.key)) continue;
+            if (!SourceController.available(a, s)) continue;
+            if (shouldSkipSite(a, s)) continue;
+            return s;
+        }
+        return null;
+    }
+
+    /** Persist browse selection to {@code next} and return a short user-facing reason. */
+    static String switchBrowseSite(MainActivity a, Cms.Site from, Cms.Site next) {
+        if (a == null || a.prefs == null || next == null || next.key == null) return "";
+        a.prefs.edit().putString(Prefs.SELECTED_SITE, next.key).apply();
+        String fromName =
+                from != null && from.name != null && !from.name.trim().isEmpty()
+                        ? from.name.trim()
+                        : "当前源";
+        String toName =
+                next.name != null && !next.name.trim().isEmpty() ? next.name.trim() : "备用源";
+        return "「" + fromName + "」超时不可用，已切换到「" + toName + "」";
     }
 
     /**

@@ -270,7 +270,7 @@ final class MacCmsAdminServer implements Closeable {
         JSONArray servers = new JSONArray();
         for (MacCmsBridge.ServerEntry e : MacCmsBridge.loadServerEntries(a.prefs)) {
             String status =
-                    e.isOnline() ? "在线" : (e.isOffline() ? "断开" : "来自清单");
+                    e.isOnline() ? "在线" : (e.isOffline() ? "不可用" : "来自清单");
             servers.put(
                     new JSONObject()
                             .put("url", e.url)
