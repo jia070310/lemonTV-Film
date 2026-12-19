@@ -1,0 +1,14 @@
+{
+  "name": "柠檬资源合集",
+  "version": 1,
+  "servers": [
+    {
+      "name": "示例站点A",
+      "url": "https://api.example.com"
+    },
+    {
+      "name": "示例站点B",
+      "url": "https://caiji.example.com"
+    }
+  ]
+}

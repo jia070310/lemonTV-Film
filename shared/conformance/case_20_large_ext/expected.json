@@ -1,0 +1,26 @@
+{
+  "sites": [
+    {
+      "key": "sub_obj_ext_site",
+      "name": "Sub Object Ext Site",
+      "type": 1,
+      "api": "https://api.example/cms",
+      "searchable": true,
+      "capabilityStatus": "ok",
+      "ext": {
+        "json": "https://hub.example/subs/extra.json",
+        "url": "https://hub.example/shared.json",
+        "rule": "https://hub.example/subs/rules.rule"
+      }
+    },
+    {
+      "key": "oversized_ext_site",
+      "name": "Oversized Ext Site",
+      "type": 1,
+      "api": "https://api.example/cms",
+      "searchable": true,
+      "extTooLarge": true,
+      "capabilityStatus": "ext-too-large"
+    }
+  ]
+}

@@ -1,59 +1,29 @@
-# Gradle files
-.gradle/
-build/
-**/build/
-!gradle/wrapper/gradle-wrapper.jar
-
-# Local configuration file (sdk path, etc)
-local.properties
-
-# Log files
-*.log
-log.txt
-
-# Android Studio
-.idea/
-*.iml
-*.ipr
-*.iws
-
-# Keystore files
+private/
+**/private/
+tools/
+dist/
+android/build/
+android/tests/*classes/
+android/tests/*compile/
+android/tests/lib/*
+!android/tests/lib/aosp-json/
+!android/tests/lib/aosp-json/**
+android/tests/*results.txt
+__pycache__/
+*.pyc
+*.apk
+*.idsig
+*.aab
+*.p12
 *.jks
 *.keystore
+*.env
+.env*
+local.properties
+*.log
+flutter/packages/catpaw_runtime/ios/Frameworks/
+flutter/packages/python_source_runtime/ios/Frameworks/
 
-# OS files
-.DS_Store
-Thumbs.db
-
-# Database files
-*.db
-*.sqlite
-*.sqlite3
-
-# Qoder specific
-.qoder/
-
-# Kotlin
-*.class
-*.kotlin_module
-
-# Generated files
-app/build/
-app/release/
-app/debug/
-
-# APK files
-*.apk
-
-# Private files
-密钥.txt
-*.key
-*.secret
-
-# Temporary files
-*.html
-*.md
-!README.md
-!LICENSE
-!NOTIFICATIONS_CONFIG.md
-!RELEASES/*.md
+native-work/
+native-output/
+decoder-fixtures/

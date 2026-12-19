@@ -1,0 +1,41 @@
+{
+  "videos": [
+    {
+      "id": "4001",
+      "lines": [
+        {
+          "name": "官方直链",
+          "episodes": [
+            {
+              "name": "第1集",
+              "url": "https://cdn.example/video.m3u8"
+            }
+          ]
+        },
+        {
+          "name": "解析线路",
+          "episodes": [
+            {
+              "name": "第1集",
+              "url": "https://parse.example/play/101"
+            }
+          ]
+        },
+        {
+          "name": "备用解析",
+          "episodes": [
+            {
+              "name": "第1集",
+              "url": "https://other.example/play/202"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "platformOverrides": {
+    "lite": {
+      "skip": true
+    }
+  }
+}

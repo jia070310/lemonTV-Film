@@ -1,0 +1,22 @@
+{
+  "sites": [
+    {
+      "key": "type3_script",
+      "name": "Gateway Script",
+      "type": 3,
+      "api": "https://gateway.example/api/v1/source/live_stream",
+      "searchable": true,
+      "capabilityStatus": "needs-jar"
+    }
+  ],
+  "platformOverrides": {
+    "flutter": {
+      "sites": [
+        {
+          "key": "type3_script",
+          "capabilityStatus": "ok"
+        }
+      ]
+    }
+  }
+}

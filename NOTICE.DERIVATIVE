@@ -1,0 +1,19 @@
+lemon-MarcoTV (柠檬影视TV)
+========================
+
+This tree is a derivative work of Marco Movie (android-tv v0.6.2 source),
+licensed under GNU GPL version 3 only (GPL-3.0-only). See LICENSE and NOTICE.
+
+Changes relative to upstream for this fork:
+- Android applicationId / Java package renamed to com.lemon.yingshi.tv
+- Application label set to 柠檬影视TV
+- Project folder name: lemon-MarcoTV (standalone from LomenTV0 Compose app)
+- Planned: keep Marco Movie TV UI; adapt data layer to MacCMS APIs
+
+Upstream:
+  Marco Movie — Copyright (c) 2026 Pilipala
+  https://github.com/Pilipala9919/MarcoMovie
+
+This derivative does not claim endorsement by the original author.
+Brand assets (launcher / banner / startup art) still originate from upstream
+and should be replaced before public distribution under the 柠檬影视TV brand.

@@ -1,0 +1,16 @@
+{
+  "parses": [
+    { "name": "Web 解析", "type": 0, "url": "https://parse.example/web?url=" },
+    { "name": "首选 JSON 解析", "type": 1, "url": "https://parse.example/json1?url=" },
+    { "name": "备选 JSON 解析", "type": 1, "url": "https://parse.example/json2?url=" }
+  ],
+  "sites": [
+    {
+      "key": "parse_site",
+      "name": "Parse Site",
+      "type": 1,
+      "api": "https://api.example/vod",
+      "parse": 1
+    }
+  ]
+}

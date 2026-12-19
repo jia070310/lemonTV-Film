@@ -1,0 +1,6 @@
+{
+  "origin": "https://cms.example/api.php/provide/vod",
+  "type": "listing",
+  "entrypoint": "listing",
+  "encoding": "utf-8"
+}

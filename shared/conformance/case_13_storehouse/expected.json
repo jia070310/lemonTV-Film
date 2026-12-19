@@ -1,0 +1,13 @@
+{
+  "sites": [],
+  "depots": [
+    {
+      "name": "精品线路 A",
+      "url": "https://store.example/a.json"
+    },
+    {
+      "name": "精品线路 B",
+      "url": "https://store.example/b.json"
+    }
+  ]
+}

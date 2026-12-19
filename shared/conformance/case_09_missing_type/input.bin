@@ -1,0 +1,14 @@
+{
+  "sites": [
+    {
+      "key": "missing_json",
+      "name": "Auto JSON Site",
+      "api": "https://cms.example/api.php/provide/vod"
+    },
+    {
+      "key": "missing_xml",
+      "name": "Auto XML Site",
+      "api": "https://cms.example/api.php/provide/vod/at/xml"
+    }
+  ]
+}

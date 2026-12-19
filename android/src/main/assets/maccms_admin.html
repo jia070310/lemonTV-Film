@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>柠檬影视TV · 资源清单</title>
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#141414;color:#fff;}
+.wrap{max-width:640px;margin:0 auto;padding:20px 16px 48px;}
+h1{font-size:20px;margin:0 0 6px;}
+.sub{color:#888;font-size:13px;margin-bottom:16px;line-height:1.45;}
+.card{background:#1e1e1e;border-radius:16px;padding:16px;}
+label{display:block;color:#888;font-size:13px;margin:0 0 8px;}
+input{width:100%;box-sizing:border-box;height:44px;border-radius:12px;border:1px solid #333;background:#141414;color:#fff;padding:0 12px;font-size:15px;}
+.row{display:flex;gap:10px;margin-top:14px;}
+button{flex:1;height:44px;border:0;border-radius:22px;font-size:14px;font-weight:600;background:#2a2a2a;color:#fff;}
+button:hover,button:focus{background:#fddd0e;color:#141414;outline:none;}
+.msg{min-height:20px;margin-top:12px;font-size:13px;color:#fddd0e;}
+h2{font-size:15px;margin:22px 0 10px;color:#888;font-weight:500;}
+.item{background:#1e1e1e;border-radius:12px;padding:12px;margin-bottom:10px;border:1px solid #2a2a2a;}
+.url{font-size:13px;word-break:break-all;}
+.meta{color:#888;font-size:12px;margin-top:4px;}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle;}
+.dot.on{background:#22c55e;}
+.dot.off{background:#ef4444;}
+.dot.unk{background:#9ca3af;}
+.status{color:#888;font-size:12px;margin-top:10px;line-height:1.4;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>资源清单订阅</h1>
+  <div class="sub">手机与电视需在同一 Wi-Fi。填写远程资源清单文件地址（JSON 或 TXT），测试后推送保存；电视会拉取清单并整表启用其中的 MacCMS 站点。清单更新后可自动同步，也可点「立即刷新」。</div>
+  <div class="card">
+    <label>资源清单地址</label>
+    <input id="url" placeholder="https://example.com/maccms.json" inputmode="url"/>
+    <div class="row">
+      <button onclick="testUrl()">测试清单</button>
+      <button onclick="saveUrl()">推送保存</button>
+    </div>
+    <div class="row">
+      <button onclick="refreshCatalog()">立即刷新</button>
+    </div>
+    <div class="msg" id="msg"></div>
+    <div class="status" id="status"></div>
+  </div>
+  <h2>已启用站点（只读）</h2>
+  <div id="list"></div>
+</div>
+<script>
+const msgEl = document.getElementById('msg');
+const urlEl = document.getElementById('url');
+const statusEl = document.getElementById('status');
+function show(t){ msgEl.textContent = t || ''; }
+function esc(s){ return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function statusDot(item){
+  var st = (item.lastStatus || '');
+  if (st === '可用' || st === '已连接') return '<span class="dot on"></span>在线';
+  if (st === '不可用' || st === '断开') return '<span class="dot off"></span>断开';
+  return '<span class="dot unk"></span>来自清单';
+}
+async function api(path, body){
+  const opt = body ? {method:'POST', headers:{'Content-Type':'application/json; charset=utf-8'}, body: JSON.stringify(body)} : {};
+  const res = await fetch(path, opt);
+  const data = await res.json();
+  if (!res.ok && data && data.message) throw new Error(data.message);
+  return data;
+}
+async function load(){
+  const s = await api('/api/state');
+  if (s.catalogUrl && !urlEl.value) urlEl.value = s.catalogUrl;
+  statusEl.textContent = s.catalogStatus || (s.catalogUrl ? '已订阅清单' : '尚未订阅清单');
+  const list = document.getElementById('list');
+  const rows = (s.servers||[]).map(function(item){
+    var title = esc(item.name || item.url);
+    var meta = statusDot(item) + (item.name ? (' · ' + esc(item.url)) : '');
+    return '<div class="item"><div class="url">' + title + '</div><div class="meta">' + meta + '</div></div>';
+  }).join('');
+  list.innerHTML = rows || '<div class="meta">暂无站点 · 推送清单后显示</div>';
+}
+async function testUrl(){
+  show('测试中…');
+  try {
+    const r = await api('/api/test', {url: urlEl.value});
+    show(r.message || (r.success ? '测试成功' : '测试失败'));
+  } catch(e){ show(e.message || '测试失败'); }
+}
+async function saveUrl(){
+  show('保存并同步中…');
+  try {
+    const r = await api('/api/save', {url: urlEl.value});
+    show(r.message || '已订阅并同步');
+    load();
+  } catch(e){ show(e.message || '保存失败'); }
+}
+async function refreshCatalog(){
+  show('刷新中…');
+  try {
+    const r = await api('/api/refresh-catalog', {});
+    show(r.message || '已刷新');
+    load();
+  } catch(e){ show(e.message || '刷新失败'); }
+}
+load();
+</script>
+</body>
+</html>
