@@ -147,19 +147,49 @@ final class TvGlyphs {
     }
 
     static Drawable heart(MainActivity a, boolean filled, int color) {
-        return new Glyph(a, color, a.dp(16), a.dp(14)) {
+        // Square glyph so circular favorite buttons can center the mark optically.
+        return new Glyph(a, color, a.dp(18), a.dp(18)) {
             @Override
             void paintIcon(Canvas c, Rect b, Paint p) {
                 p.setStyle(filled ? Paint.Style.FILL : Paint.Style.STROKE);
-                p.setStrokeWidth(Math.max(1.4f, a.dp(1.4f)));
+                p.setStrokeWidth(Math.max(1.6f, a.dp(1.55f)));
                 p.setStrokeJoin(Paint.Join.ROUND);
+                p.setStrokeCap(Paint.Cap.ROUND);
                 Path path = new Path();
-                float l = b.left, t = b.top, w = b.width(), h = b.height();
-                path.moveTo(l + w * 0.5f, t + h * 0.86f);
-                path.cubicTo(l + w * 0.12f, t + h * 0.62f, l + w * 0.08f, t + h * 0.28f, l + w * 0.32f, t + h * 0.18f);
-                path.cubicTo(l + w * 0.42f, t + h * 0.12f, l + w * 0.5f, t + h * 0.22f, l + w * 0.5f, t + h * 0.34f);
-                path.cubicTo(l + w * 0.5f, t + h * 0.22f, l + w * 0.58f, t + h * 0.12f, l + w * 0.68f, t + h * 0.18f);
-                path.cubicTo(l + w * 0.92f, t + h * 0.28f, l + w * 0.88f, t + h * 0.62f, l + w * 0.5f, t + h * 0.86f);
+                float l = b.left;
+                float t = b.top;
+                float w = b.width();
+                float h = b.height();
+                // Classic symmetric heart: tip at bottom center, lobes at top.
+                path.moveTo(l + w * 0.50f, t + h * 0.88f);
+                path.cubicTo(
+                        l + w * 0.18f,
+                        t + h * 0.68f,
+                        l + w * 0.02f,
+                        t + h * 0.42f,
+                        l + w * 0.18f,
+                        t + h * 0.26f);
+                path.cubicTo(
+                        l + w * 0.30f,
+                        t + h * 0.12f,
+                        l + w * 0.44f,
+                        t + h * 0.16f,
+                        l + w * 0.50f,
+                        t + h * 0.32f);
+                path.cubicTo(
+                        l + w * 0.56f,
+                        t + h * 0.16f,
+                        l + w * 0.70f,
+                        t + h * 0.12f,
+                        l + w * 0.82f,
+                        t + h * 0.26f);
+                path.cubicTo(
+                        l + w * 0.98f,
+                        t + h * 0.42f,
+                        l + w * 0.82f,
+                        t + h * 0.68f,
+                        l + w * 0.50f,
+                        t + h * 0.88f);
                 path.close();
                 c.drawPath(path, p);
             }

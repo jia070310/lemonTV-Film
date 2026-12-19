@@ -934,37 +934,47 @@ final class TvV17DetailScreen {
         FocusMotion.unclipAncestors(favorite);
         GradientDrawable d = new GradientDrawable();
         d.setShape(GradientDrawable.OVAL);
+        int iconColor;
         if (focused) {
             d.setColor(0xffffffff);
             d.setStroke(Math.max(1, host.dp(1.5f)), 0xffffffff);
-            favorite.setTextColor(selected ? 0xffff3b30 : 0xff14161c);
-            TvGlyphs.tintCompounds(favorite, selected ? 0xffff3b30 : 0xff14161c);
+            iconColor = selected ? 0xffff3b30 : 0xff14161c;
+            favorite.setTextColor(iconColor);
             favorite.setElevation(host.dp(6));
             favorite.animate().scaleX(1.14f).scaleY(1.14f).setDuration(130).start();
         } else if (selected) {
             d.setColor(0x3aff3b30);
             d.setStroke(Math.max(1, host.dp(1)), 0x80ff453a);
-            favorite.setTextColor(0xffff3b30);
-            TvGlyphs.tintCompounds(favorite, 0xffff3b30);
+            iconColor = 0xffff3b30;
+            favorite.setTextColor(iconColor);
             favorite.setElevation(0);
             favorite.animate().scaleX(1f).scaleY(1f).setDuration(130).start();
         } else {
             d.setColor(0x58181d28);
             d.setStroke(Math.max(1, host.dp(1)), 0x42ffffff);
-            favorite.setTextColor(0xecffffff);
-            TvGlyphs.tintCompounds(favorite, 0xecffffff);
+            iconColor = 0xecffffff;
+            favorite.setTextColor(iconColor);
             favorite.setElevation(0);
             favorite.animate().scaleX(1f).scaleY(1f).setDuration(130).start();
         }
         favorite.setBackground(d);
+        android.graphics.drawable.Drawable fg = favorite.getForeground();
+        if (fg != null) {
+            fg.setColorFilter(iconColor, android.graphics.PorterDuff.Mode.SRC_IN);
+        }
     }
 
     void setFavorite(boolean selected) {
         favorite.setText("");
         favorite.setSelected(selected);
         favorite.setContentDescription(selected ? "已收藏，点击取消收藏" : "收藏");
+        // Clear compound drawables — they left-align and look off-center in a round button.
+        favorite.setCompoundDrawables(null, null, null, null);
         int color = selected ? 0xffff3b30 : 0xecffffff;
-        TvGlyphs.attachLeft(favorite, TvGlyphs.heart(host, selected, color), 0);
+        android.graphics.drawable.Drawable heart = TvGlyphs.heart(host, selected, color);
+        heart.setBounds(0, 0, heart.getIntrinsicWidth(), heart.getIntrinsicHeight());
+        favorite.setForeground(heart);
+        favorite.setForegroundGravity(Gravity.CENTER);
         styleHeartFavorite(favorite.hasFocus(), selected);
     }
 }

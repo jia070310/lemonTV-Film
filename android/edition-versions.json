@@ -1,11 +1,11 @@
 {
   "android-tv": {
-    "versionName": "1.0.41",
-    "versionCode": 10041
+    "versionName": "1.0.42",
+    "versionCode": 10042
   },
   "android-mobile": {
-    "versionName": "1.0.41",
-    "versionCode": 10041
+    "versionName": "1.0.42",
+    "versionCode": 10042
   },
   "android-lite": {
     "versionName": "0.5.8",
