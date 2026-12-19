@@ -139,6 +139,14 @@ python -X utf8 scripts/build_android.py
 
 版本号在 [`android/edition-versions.json`](android/edition-versions.json)。
 
+## 赞赏支持
+
+柠檬影视完全免费，赞赏全凭自愿，不影响任何功能。感谢你的支持。
+
+| 微信赞赏码 |
+| --- |
+| <img src="docs/images/donate-wechat.png" width="260" alt="飛 的微信赞赏码"> |
+
 ## 声明
 
 本仓库及发布包不包含影视片库、站点配置、订阅地址、账号或会员权益。使用者需自行合法获取配置与内容，并遵守相关服务条款。  
