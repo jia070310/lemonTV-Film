@@ -58,7 +58,8 @@ python -X utf8 scripts/build_android.py
 
 ## 资源清单格式教程
 
-示例文件：[`docs/maccms-catalog.example.json`](docs/maccms-catalog.example.json)
+示例文件：[`docs/maccms-catalog.example.json`](docs/maccms-catalog.example.json)  
+当前合集清单：[`docs/maccms-catalog.json`](docs/maccms-catalog.json)（可直接订阅 raw 地址）
 
 ### 推荐：JSON
 

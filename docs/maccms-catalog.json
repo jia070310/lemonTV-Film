@@ -1,0 +1,26 @@
+{
+  "name": "柠檬资源合集",
+  "version": 1,
+  "servers": [
+    {
+      "name": "西瓜资源",
+      "url": "https://caiji.xgzyapi.com"
+    },
+    {
+      "name": "天堂资源",
+      "url": "https://api.dyttcj.com"
+    },
+    {
+      "name": "吉吉资源",
+      "url": "https://caiji.jjzyapi.com"
+    },
+    {
+      "name": "无水印",
+      "url": "https://api.wsyzy.net"
+    },
+    {
+      "name": "闪电资源",
+      "url": "https://caiji.shandianzy.vip"
+    }
+  ]
+}
